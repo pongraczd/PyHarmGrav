@@ -1,5 +1,4 @@
 import numpy as np
-from numpy.typing import NDArray
 from scipy.interpolate import interpn
 import pyharm as ph
 from os.path import splitext, join
@@ -10,11 +9,12 @@ from .normal_grav_field import Ellipsoid
 from .read_SH_coeffs import read_bhsc, read_dat, read_mat, read_ICGEM_harmonics
 import warnings
 from .gshs_shbundle import gshs_point
+import copy
 
 
 
 
-def love_n(n : int|NDArray) -> float|NDArray:
+def love_n(n : int|np.ndarray) -> float|np.ndarray:
     MODULE_DIR = Path(__file__).resolve().parent
     DATA_FILE = join(MODULE_DIR,"PREM-LLNs.dat")
     data=np.loadtxt(DATA_FILE,skiprows=1)
@@ -26,7 +26,7 @@ def love_n(n : int|NDArray) -> float|NDArray:
     #kl = np.array([0, 270, -3030, -1940, -1320, -1040, -890, -810, -760, -720, -690, -640, -580, -510, -400, -330, -270, -200, -140, -100, -70])/1e4
     return np.interp(n,l,kl)
 
-def geod2geoc(lla: NDArray[np.float64], ellipsoid: Ellipsoid) -> NDArray[np.float64]:
+def geod2geoc(lla: np.ndarray, ellipsoid: Ellipsoid) -> np.ndarray:
     """Convert geodetic coordinates to geocentric.
     Parameters
     ----------  
@@ -63,7 +63,7 @@ def geod2geoc(lla: NDArray[np.float64], ellipsoid: Ellipsoid) -> NDArray[np.floa
     return np.concatenate((sph_lat, lla[:,1], r)).reshape(lla.shape, order='F')
 
 
-def read_shcs(shcs_data : str ,shcs_type : str ,nmin : int = 0,nmax : int|None = None,GM : float|None = None,R : float|None = None,ellipsoid : Ellipsoid|None = None,error: bool = False) -> dict[str, ph.shc.Shc | None]:
+def read_shcs(shcs_data : str ,shcs_type : str ,nmin : int = 0,nmax : int|None = None,GM : float|None = None,R : float|None = None,ellipsoid : Ellipsoid|None = None,error: bool = False) -> tuple[ph.shc.Shc,ph.shc.Shc | None]:
     """
     Read spherical harmonic coefficients (SHCs) from various file formats.
     Parameters
@@ -117,9 +117,11 @@ def read_shcs(shcs_data : str ,shcs_type : str ,nmin : int = 0,nmax : int|None =
             if shcs_type != 'gfc':
                 raise ValueError('Can only read error for gfc files')
             else:
-                shcs, shcs_error = read_ICGEM_harmonics(model_file=shcs_data,error=True,nmax=nmax)
+                shcs, shcs_error,nmax = read_ICGEM_harmonics(model_file=shcs_data,error=True,nmax=nmax)
         else:
-            shcs = ph.shc.Shc.from_file(shcs_type, shcs_data, nmax)
+            nmax = ph.shc.Shc.nmax_from_file(shcs_type, shcs_data) #type: ignore
+            shcs = ph.shc.Shc.from_file(shcs_type, shcs_data, nmax) #type: ignore
+            shcs_error = None
             
     elif shcs_type.lower().strip() == 'bshc': # read from bshc file (binary format used by Curtin University)
         if ((GM is None) or (R is None)): # need GM and R for gravity field synthesis, get default values if not provided
@@ -138,13 +140,15 @@ def read_shcs(shcs_data : str ,shcs_type : str ,nmin : int = 0,nmax : int|None =
         if shcs_type.lower().strip() == 'dat':
             shcs = read_dat(shcs_data,GM=GM,R=R,nmax=nmax)
         else:
-            shcs = read_mat(shcs_data,GM=GM,R=R,nmax=nmax)
+            shcs = read_mat(shcs_data,GM=GM,R=R,nmax=nmax) 
+    else:
+        raise ValueError('Cannot read coeffiecients')
     
     if nmax is None:
         nmax = shcs.nmax
     
     if nmin > 0:
-        if nmin >= nmax:
+        if nmin >= nmax: # type: ignore
             raise ValueError('nmin must be smaller than nmax!')
         index = np.arange(0,nmin,1,dtype=int)
         n_index, m_index = np.meshgrid(index, index,indexing='ij')
@@ -157,27 +161,27 @@ def read_shcs(shcs_data : str ,shcs_type : str ,nmin : int = 0,nmax : int|None =
         m_index = m_index[m_index >= 0]
 
         shcs.set_coeffs(n_index,m_index,np.zeros(len(n_index),dtype=np.float64),np.zeros(len(n_index),dtype=np.float64))
-        if error:
+        if shcs_error is not None:
             shcs_error.set_coeffs(n_index,m_index,np.zeros(len(n_index),dtype=np.float64),np.zeros(len(n_index),dtype=np.float64))
 
     return (shcs, shcs_error)
 
 
-def interpolate_from_raster(raster_file: str, x: NDArray, y: NDArray) -> NDArray:
+def interpolate_from_raster(raster_file: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     """Interpolate raster values at specified coordinates.
     Performs bilinear interpolation on a raster dataset at given (x, y) coordinates.
     Parameters
     ----------
     raster_file : str
         Path to the raster file to interpolate from.
-    x : NDArray
+    x : np.ndarray
         Array of x-coordinates in raster's CRS.
-    y : NDArray
+    y : np.ndarray
         Array of y-coordinates in raster's CRS.
     
     Returns
     -------
-    NDArray
+    np.ndarray
         Array of interpolated values at the specified coordinates, dtype float64.
     Note
     ----    
@@ -192,7 +196,7 @@ def interpolate_from_raster(raster_file: str, x: NDArray, y: NDArray) -> NDArray
         y_f=int(np.floor(py))
         n_x=np.array([x_f,x_f+1],dtype=int)
         n_y=np.array([y_f,y_f+1],dtype=int)
-        win=rio.windows.Window(col_off=x_f,row_off=y_f,width=2,height=2)
+        win=rio.windows.Window(col_off=x_f,row_off=y_f,width=2,height=2) # type: ignore
         cl=np.array(raster_dataset.read(window=win)[0],dtype='float64') #  reads float32 by default, but then interpolation does not work
         val=float(interpn((n_x,n_y),cl.T,(px,py)).item())
         interp_data[i]=val
@@ -225,7 +229,7 @@ def get_gfc_metadata(fname: str) -> dict:
                     metadata[parts[0]] = parts[1]
     return metadata
 
-def get_tide_system_from_gfc(fname):
+def get_tide_system_from_gfc(fname: str):
     """Extract the tide system information from a GFC file.
     Parameters
     ----------
@@ -239,7 +243,7 @@ def get_tide_system_from_gfc(fname):
     return get_gfc_metadata(fname)['tide_system']
 
 
-def tide_system_convert(shcs : ph.shc.Shc, shcs_data: str|None, quantity : str|None,tide_system_conversion : list|tuple ,lat_ell : NDArray|None, k: float = 0.3) -> NDArray|None:
+def tide_system_convert(shcs : ph.shc.Shc, shcs_data: str|None, quantity : str|None,tide_system_conversion : list|tuple ,lat_ell : np.ndarray|None, k: float = 0.3) -> np.ndarray|None:
     """
     Convert spherical harmonic coefficients or compute geoid corrections between different tide systems.
     
@@ -258,14 +262,14 @@ def tide_system_convert(shcs : ph.shc.Shc, shcs_data: str|None, quantity : str|N
     tide_system_conversion : list or tuple
         Two-element sequence [source_system, target_system] specifying the conversion direction.
         Valid values: 'tide-free', 'zero-tide', 'mean-tide', or None to auto-detect source.
-    lat_ell : NDArray or None
+    lat_ell : np.ndarray or None
         Geodetic latitude in degrees. Required when quantity is geoid-related.
     k : float, optional
         Love number (default: 0.3), used to scale corrections in tide-free conversions.
     
     Returns
     -------
-    NDArray or None
+    np.ndarray or None
         Geoid correction array if quantity is geoid-related and lat_ell is provided; otherwise None.
     """
     if not (isinstance(tide_system_conversion,list) or isinstance(tide_system_conversion,tuple)):
@@ -320,8 +324,14 @@ def tide_system_convert(shcs : ph.shc.Shc, shcs_data: str|None, quantity : str|N
 
     return geoid_corr
 
+def remove_normal_field(shcs: ph.shc.Shc,nmin :int,ellipsoid : Ellipsoid|None):
+    if ellipsoid is not None:
+        ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+    elif nmin == 0:
+        shcs.set_coeffs(n=0, m=0, c=0.0)
 
-def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,points_type : str,quantity : str,nmin : int = 0, nmax : int|None = None,ellipsoid : Ellipsoid|None = None,DTM_shcs_data : ph.shc.Shc|None = None,topo_heights : NDArray|None = None,lat_ell : NDArray|None = None,h_ell : NDArray|None = None, normal_field_removed : bool = False) -> NDArray:
+
+def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,points_type : str,quantity : str,nmin : int = 0, nmax : int|None = None,ellipsoid : Ellipsoid|None = None,DTM_shcs_data : str|None = None,topo_heights : np.ndarray|None = None,lat_ell : np.ndarray|None = None,h_ell : np.ndarray|None = None, normal_field_removed : bool = False) -> np.ndarray:
     """
     Synthesize gravitational and gravity field quantities from spherical harmonic coefficients.
     This function computes various gravity field functionals (potential, gravity, gravity gradients,
@@ -351,15 +361,15 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         Reference ellipsoid object for coordinate transformations and normal field computation (default: None).
     DTM_shcs_data : ph.shc.Shc | None, optional
         Digital Terrain Model as spherical harmonic coefficients, required for geoid undulation (default: None).
-    lat_ell : NDArray | None, optional
+    lat_ell : np.ndarray | None, optional
         Ellipsoidal latitude array for height anomaly and deflection computations (default: None).
-    h_ell : NDArray | None, optional
+    h_ell : np.ndarray | None, optional
         Ellipsoidal height array for height anomaly and deflection computations (default: None).
     normal_field_removed : bool, optional
         If True, normal field has already been removed from coefficients (default: False).
     Returns
     -------
-    NDArray
+    np.ndarray
         Computed field quantity at specified points. Shape depends on input:
         - Scalar quantities: 1D array of length equals number of input points
         - 'g' (gravity vector): shape (n_points, 3) in north-east-down components
@@ -370,6 +380,8 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     else:
         omega = 7.292115e-05  
     eotvos_scale = 1e9              # scale factor for gravity gradients to Eötvös unit
+    if nmax is None:
+        nmax = copy.deepcopy(shcs.nmax)
 
     if normal_field_removed == True and (quantity in ['V','topo','W','g', 'g_abs','V_xz' , 'W_xz','V_yz' , 'V_zz' , 'W_zz'\
                                      'W_yz','V_xy' , 'W_xy','V_yy' , 'W_yy','V_xx' , 'W_xx', 'V_delta' , 'W_delta']) :
@@ -393,7 +405,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     
     elif quantity == 'T':   # disturbing potential
         if normal_field_removed == False:
-            ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+            remove_normal_field(shcs,nmin,ellipsoid)
         potential = ph.shs.point(points,shcs,nmax)
         return potential
     
@@ -407,7 +419,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         # Gravity anomaly with spherical approximation, result is in mGal
         # validated with GEOCOL
         if normal_field_removed == False:
-            ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+            remove_normal_field(shcs,nmin,ellipsoid)
         # extract coefficients and indexes
         index = np.arange(0,nmax+1,1)
         n_index, m_index = np.meshgrid(index, index,indexing='ij')
@@ -423,20 +435,20 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         s_coeffs = s_coeffs * (n_index - 1) * 1e5
         R = shcs.r
         mu = shcs.mu
-        shcs = None
+        shcs = None # type: ignore
         shcs = ph.shc.Shc.from_arrays(nmax,c_coeffs,s_coeffs,mu,R)
         dg = 1/points_r * ph.shs.point(points,shcs,nmax)
         return dg
     
     elif quantity == 'dg_dist':
         if normal_field_removed == False:
-            ellipsoid.subtract_normal_field(shcs,nmin)
+            remove_normal_field(shcs,nmin,ellipsoid)
         dg_dr = ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=1,dlat=0,dlon=0)
         return -1e5 * dg_dr
     
     # Gravity vector / gravity magnitude, unit: m/s^2
     elif quantity in ['g', 'g_abs']:
-        gx,gy,gz = ph.shs.point_grad1(pnt=points,shcs=shcs,nmax=nmax)
+        gx,gy,gz = ph.shs.point_grad1(pnt=points,shcs=shcs,nmax=nmax) # type: ignore
         # convert to north-east-down system
         gy = -gy  
         gz = -gz
@@ -451,7 +463,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['T_xz', 'V_xz' , 'W_xz']:
         if quantity == 'T_xz':
             if normal_field_removed == False:
-                ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+                remove_normal_field(shcs,nmin,ellipsoid)
         #T_xz = (1 / r) * f(0,1,0) - f(1,1,0)
         grad_xz = (1 / points_r) * ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=0,dlat=1,dlon=0) \
              - ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=1,dlat=1,dlon=0)
@@ -481,7 +493,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['T_xx', 'V_xx' , 'W_xx']:
         if quantity == 'T_xx':
             if normal_field_removed == False:
-                ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+                remove_normal_field(shcs,nmin,ellipsoid)
         #T_xx = 1/r *f(1,0,0) + f(0,2,0)
         grad_xx = 1/points_r * ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=1,dlat=0,dlon=0) \
                 + ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=0,dlat=2,dlon=0)
@@ -492,7 +504,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['T_yy', 'V_yy' , 'W_yy']:
         if quantity == 'T_yy':
             if normal_field_removed == False:
-                ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+                remove_normal_field(shcs,nmin,ellipsoid)
         #T_yy = 1/r *f(1,0,0) + tan(phi)/r*f(0,1,0) + f(0,0,2)
         grad_yy = 1/points_r * ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=1,dlat=0,dlon=0) \
                 + np.tan(np.radians(points_lat))/points_r * ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=0,dlat=1,dlon=0) \
@@ -504,7 +516,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['T_delta', 'V_delta' , 'W_delta']:
         if quantity == 'T_delta':
             if normal_field_removed == False:
-                ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+                remove_normal_field(shcs,nmin,ellipsoid)
         #T_delta =  tan(phi)/r*f(0,1,0) + f(0,0,2) - f(0,2,0)
         grad_delta = np.tan(np.radians(points_lat))/points_r*ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=0,dlat=1,dlon=0)\
             + ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=0,dlat=0,dlon=2) \
@@ -517,7 +529,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['T_zz', 'V_zz' , 'W_zz']:
         if quantity == 'T_zz':
             if normal_field_removed == False:
-                ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+                remove_normal_field(shcs,nmin,ellipsoid)
         #T_zz = f(2,0,0)
         grad_zz = ph.shs.point_guru(pnt=points,shcs=shcs,nmax=nmax,dr=2,dlat=0,dlon=0)
         if quantity == 'W_zz':
@@ -528,23 +540,27 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         if normal_field_removed == False:
             if quantity == 'zeta':
                 shcs_copy = ph.shc.Shc.from_copy(shcs)
-            ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)    # normal field removed from coefficients
+            remove_normal_field(shcs,nmin,ellipsoid)    # normal field removed from coefficients
         else:
             if quantity == 'zeta':
                 raise ValueError('Without normal field, cannot compute zeta (height anomaly). Please set normal_field_removed to False or compute zeta_ell instead.')
 
         T = ph.shs.point(points,shcs,nmax)
-        
-        if grid and ellipsoid:
+
+        if grid and (ellipsoid is not None):
+            assert h_ell is not None, "h_ell must be provided"
             h_ell = np.repeat(h_ell.reshape(-1,1),len(points.lon),axis=1)
         if ellipsoid is not None:
             #gamma0 = gamma_e*(1+k*(np.sin(np.radians(lat_ell)))**2)/np.sqrt(1-esq*(np.sin(np.radians(lat_ell)))**2)
+            assert lat_ell is not None, "lat_ell must be provided"
             gamma0 = ellipsoid.gamma0(lat_ell)
         else:
             gamma0 = shcs.mu / shcs.r**2
 
         if quantity == 'zeta_ell':
             if ellipsoid is not None:
+                assert h_ell is not None, "h_ell must be provided"
+                assert lat_ell is not None, "lat_ell must be provided"
                 #fac = 1-2/a*(1+fEl+m-2*fEl*(np.sin(np.radians(lat_ell)))**2)*h_ell+3*h_ell**2/(a**2)
                 gamma_h = ellipsoid.gamma_h(lat_ell,h_ell)
             else:
@@ -559,7 +575,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
                 raise ValueError("DTM is required for geoid undulation or height anomaly")
 
             if DTM_shcs_data is not None:
-                DTM_shcs_type = splitext(DTM_shcs_data)[1][1:]  # remove the dot
+                DTM_shcs_type = splitext(DTM_shcs_data)[1][1:]  # type: ignore
                 DTM_shcs = read_shcs(DTM_shcs_data,DTM_shcs_type,0,nmax,ellipsoid=ellipsoid,GM=1,R=1)[0]
                 radius = points.r
                 radius_topo = radius.copy()
@@ -582,6 +598,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
             geoid = (T-2*np.pi*G*rho*(topo**2))/gamma0 # ellipsoidal height is 0, T and gamma0 refer to ellipsoid
             return geoid
         elif quantity == 'zeta':
+            assert ellipsoid is not None, 'for zeta, only ellipsoidal coordinates can be used'
             zeta_ell_0 = T / gamma0 
             h_ell = topo + zeta_ell_0
             if grid:
@@ -601,6 +618,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     elif quantity in ['xi','eta','theta']:
         if (points_type in ['spherical','sph']):
             raise ValueError('Ellipsoidal coordinates must be given!')
+        assert (ellipsoid is not None) and (h_ell is not None) and (lat_ell is not None), 'for zeta, only ellipsoidal coordinates can be used'
         a = ellipsoid.a
         fEl = ellipsoid.f
         esq = (ellipsoid.e)**2
@@ -629,7 +647,7 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
     
     elif quantity in ['tws','smd']:
         if normal_field_removed == False:
-            ellipsoid.subtract_normal_field(shcs,nmin,inplace=True)
+            remove_normal_field(shcs,nmin,ellipsoid) 
         # extract coefficients and indexes
         index = np.arange(0,nmax+1,1)
         n_index, m_index = np.meshgrid(index, index,indexing='ij')
@@ -644,8 +662,8 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         c_coeffs = c_coeffs * (2*n_index + 1)/(1+ love_n(n_index))
         s_coeffs = s_coeffs * (2*n_index + 1)/(1+ love_n(n_index))
         R = shcs.r
-        shcs = None
-        shcs = ph.shc.Shc.from_arrays(nmax,c_coeffs,s_coeffs,1.0,1.0)
+        shcs = None # type: ignore
+        shcs = ph.shc.Shc.from_arrays(nmax,c_coeffs,s_coeffs,np.float64(1.0),np.float64(1.0))
         rho_ave = 5517
         smd = R*rho_ave/3 * ph.shs.point(points,shcs,nmax)
         if quantity == 'smd':
@@ -653,8 +671,10 @@ def SH_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,po
         else:
             return smd / 1000
 
+    raise ValueError('Unsupported quantity') # raise error if not returned anything
 
-def SH_error_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc,quantity : str, nmax : int|None = None) -> NDArray:
+
+def SH_error_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.Shc | np.ndarray,quantity : str, nmax : int , error : str, covmat_type : str|None=None,GM : float|None=None,R :float|None=None, n_workers : int = 1) -> np.ndarray:
     """
     Synthesize error estimates for gravitational and gravity field quantities from spherical harmonic coefficients.
     This function computes the standard deviation of various gravity field functionals (potential, gravity, gravity gradients,
@@ -662,7 +682,13 @@ def SH_error_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.
     NOT FOR DIRECT USE
     Used by:
         pyharmgrav.point_sh_synthesis
-        pyharmgrav.grid_sh_synthesis"""
+        pyharmgrav.grid_sh_synthesis
+
+    :param n_workers: Worker threads for error propagation, default ``1``.
+        For ``error='full'``, this controls only design-matrix construction.
+        Final covariance multiplication uses all available CPU cores.
+    :type n_workers: int
+    """
 
     if quantity in ['W','V','T','N','zeta','zeta_ell']:
         quant = 'potential'
@@ -677,10 +703,14 @@ def SH_error_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.
     else:
         raise ValueError(f"Quantity '{quantity}' is not supported for error synthesis.")
 
-    f = gshs_point(points, shcs, nmax, error=True,quantity=quant)
+    f = gshs_point(points, shcs, nmax, error=error,quantity=quant,covmat_type=covmat_type,GM=GM,R=R,n_workers=n_workers)
 
     if quantity in ['N','zeta','zeta_ell']:
-        gamma0 = shcs.mu / shcs.r**2
+        if isinstance(shcs,ph.shc.Shc):
+            gamma0 = shcs.mu / shcs.r**2
+        else:
+            assert (GM is not None) and (R is not None), "GM and R must be specified for covariance matrix"
+            gamma0 = GM / R**2
         f = f / gamma0
 
     return f

@@ -3,7 +3,7 @@ import numpy as np
 import os
 import re
 
-def read_bhsc(file_path,GM=1,R=1,nmax=None):
+def read_bhsc(file_path: str,GM: float=1.0,R:float=1.0,nmax: int|None=None):
     """
     Read spherical harmonic coefficients from a binary .bhsc file used by Curtin University.
     The data is stored as double and big endian. The file structure is:
@@ -65,7 +65,7 @@ def read_bhsc(file_path,GM=1,R=1,nmax=None):
     mask_out = np.tri(input_nmax+1,dtype=bool)
     C_out = C_matrix.T[mask_out.T]
     S_out = S_matrix.T[mask_out.T]
-    SHCs = ph.shc.Shc.from_arrays(input_nmax,C_out,S_out,GM,R)
+    SHCs = ph.shc.Shc.from_arrays(input_nmax,C_out,S_out,np.float64(GM),np.float64(R))
     return SHCs
 
 def _table_to_shcs(array,GM,R,nmax):
@@ -94,7 +94,7 @@ def _table_to_shcs(array,GM,R,nmax):
     SHCs = ph.shc.Shc.from_arrays(nmax,C_out,S_out,GM,R)
     return SHCs
 
-def read_dat(file_path,GM=1,R=1,nmax=None):
+def read_dat(file_path:str,GM:float=1.0,R:float=1.0,nmax: int|None=None):
     """
     Read from .dat text file used as input for GRAVSOFT programs, e.g. GEOCOL
     Input file structure:
@@ -124,7 +124,7 @@ def read_dat(file_path,GM=1,R=1,nmax=None):
     SHCs = _table_to_shcs(raw_data,GM,R,nmax)
     return SHCs
 
-def read_mat(file_path,GM=1,R=1,nmax=None):
+def read_mat(file_path: str,GM : float=1.0,R: float=1.0,nmax: int|None=None):
     try:
         import h5py
     except ImportError:
@@ -149,11 +149,7 @@ def read_mat(file_path,GM=1,R=1,nmax=None):
     SHCs = _table_to_shcs(data,GM,R,nmax)
     return SHCs
 
-def read_ICGEM_harmonics(
-    model_file: str ,
-    error: bool = False,
-    **kwargs,
-):
+def read_ICGEM_harmonics(model_file: str ,error: bool = False,nmax : int|None=None) -> tuple[ph.shc.Shc, ph.shc.Shc|None,int]:
     """
     Extract gravity model spherical harmonics from GFZ ICGEM ``gfc`` files
 
@@ -180,7 +176,7 @@ def read_ICGEM_harmonics(
             Spherical harmonic coefficients
     """
     # set default keyword argument
-    kwargs.setdefault('flag', 'gfc')
+    flag = 'gfc'
 
     model_params =  {}
     # read gravity field coefficients file
@@ -199,10 +195,13 @@ def read_ICGEM_harmonics(
         line_contents = line.split()
         model_params[line_contents[0]] = line_contents[1]
     # set degree of truncation from model if not presently set
-    LMAX = kwargs.get('nmax') or np.int64(model_params['max_degree'])
+    if nmax is not None:
+        LMAX = nmax
+    else:
+        LMAX = int(model_params['max_degree'])
     # update maximum degree attribute if truncating
-    if LMAX != np.int64(model_params['max_degree']):
-        model_params['max_degree'] = str(LMAX)
+    if LMAX > int(model_params['max_degree']):
+        raise ValueError('Parameter nmax cannot be greater than maximum degree of model')
     # output dimensions
     l = np.arange(LMAX + 1)
     m = np.arange(LMAX + 1)
@@ -214,7 +213,7 @@ def read_ICGEM_harmonics(
         eslm = np.zeros((LMAX + 1, LMAX + 1))
 
     # reduce file_contents to input data using data marker flag
-    input_data = [l for l in file_contents if re.match(kwargs['flag'], l)]
+    input_data = [l for l in file_contents if re.match(flag, l)]
     # for each line of data in the gravity file
     for line in input_data:
         # split the line into individual components replacing fortran d
@@ -231,7 +230,7 @@ def read_ICGEM_harmonics(
                 eclm[l1, m1] = np.float64(line_contents[5])
                 eslm[l1, m1] = np.float64(line_contents[6])
     # flatten to column-major order and remove upper triangle
-    mask_out = np.tri(LMAX+1,dtype=bool)
+    mask_out = np.tri(int(LMAX+1),dtype=bool)
     C_out = clm.T[mask_out.T]
     S_out = slm.T[mask_out.T]
     if error:
@@ -242,6 +241,6 @@ def read_ICGEM_harmonics(
     SHCs = ph.shc.Shc.from_arrays(nmax=LMAX,c=C_out,s=S_out,mu=np.float64(GM),r=np.float64(R))
     if error:
         SHCs_error = ph.shc.Shc.from_arrays(nmax=LMAX,c=E_C_out,s=E_S_out,mu=np.float64(GM),r=np.float64(R))
-        return SHCs, SHCs_error
+        return (SHCs, SHCs_error,LMAX)
     else:
-        return SHCs
+        return (SHCs,None,LMAX)

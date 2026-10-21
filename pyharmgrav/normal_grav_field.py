@@ -3,40 +3,47 @@ from numpy.typing import NDArray
 import pyharm as ph
 
 class Ellipsoid:
-    def __init__(self,param : str|list|tuple|dict):
+    name: str
+    GM: float
+    a: float
+    f: float
+    C_20: float
+    omega: float
+    e: float
+    def __init__(self,param : str|list[float]|tuple[float]|dict[str, float]):
         if isinstance(param , str):
             self.name = param.lower().strip()
-        else:
-            self.name = 'custom'
-        if self.name == 'wgs84':
-            self.GM = 3986004.418e8                 # Geocentric gravitational constant of WGS84
-            self.a = 6378137.0                      # Semimajor axis of WGS84
-            self.f = 1/298.257223563                # Flattening of WGS84
-            self.C_20 =  -0.484166774985e-3         #Fully normalized C_20 of WGS84
-            self.omega = 7.292115e-05               # Angular velocity of Earth
-            self.e=np.sqrt((self.f)*(2-(self.f)))   # First eccentricity
-        elif self.name == 'grs80':
-            self.GM = 3986005e8                     # Geocentric gravitational constant of GRS80
-            self.a = 6378137.0                      # Semimajor axis of GRS80
-            self.f = 1/298.257222101                # Flattening of GRS80
-            self.C_20=-108263e-8/np.sqrt(5)         # Fully normalized C_20 of GRS80
-            self.omega = 7.292115e-05               # Angular velocity of Earth
-            self.e=np.sqrt((self.f)*(2-(self.f)))   # First eccentricity
-        else:
-            if not(isinstance(param,list) or isinstance(param,tuple),isinstance(param,dict)):
-                raise ValueError('Parameters must be supplied as string of Ellipsoid name or with a parameter vector containing \
-                           [GM a e C20 omega] or with a dictionary with these keys')
+        #else:
+        #    self.name = 'custom'
+            if self.name == 'wgs84':
+                self.GM = 3986004.418e8                 # Geocentric gravitational constant of WGS84
+                self.a = 6378137.0                      # Semimajor axis of WGS84
+                self.f = 1/298.257223563                # Flattening of WGS84
+                self.C_20 =  -0.484166774985e-3         #Fully normalized C_20 of WGS84
+                self.omega = 7.292115e-05               # Angular velocity of Earth
+                self.e=np.sqrt((self.f)*(2-(self.f)))   # First eccentricity
+            elif self.name == 'grs80':
+                self.GM = 3986005e8                     # Geocentric gravitational constant of GRS80
+                self.a = 6378137.0                      # Semimajor axis of GRS80
+                self.f = 1/298.257222101                # Flattening of GRS80
+                self.C_20=-108263e-8/np.sqrt(5)         # Fully normalized C_20 of GRS80
+                self.omega = 7.292115e-05               # Angular velocity of Earth
+                self.e=np.sqrt((self.f)*(2-(self.f)))   # First eccentricity
+            else:
+                raise ValueError('Invalid name for ellipsoid')
+        elif isinstance(param,dict):
+            try:
+                self.GM = param['GM']
+                self.a = param['a']
+                self.e = param['e']
+                self.C_20 = param['C_20']
+                self.omega = param['omega']
+                self.name = 'custom'
+            except KeyError:
+                raise KeyError("At least 1 key is incorrect. These keys needed: 'GM','a','e','C_20','omega'")
+        elif isinstance(param,list) or isinstance(param,tuple):
             if len(param)!=5:
                 raise ValueError('5 parameters are needed : [GM a e C_20 omega]')
-            if isinstance(param,dict):
-                try:
-                    self.GM = param['GM']
-                    self.a = param['a']
-                    self.e = param['e']
-                    self.C_20 = param['C_20']
-                    self.omega = param['omega']
-                except KeyError:
-                    raise KeyError("At least 1 key is incorrect. These keys needed: 'GM','a','e','C_20','omega'")
             else:
                 self.GM,self.a,self.e,self.C_20,self.omega = param
             self.f = 1-np.sqrt(1-(self.e)**2)
@@ -104,7 +111,7 @@ class Ellipsoid:
 
     def normal_potential_sph(self,points : ph.crd.PointSctr|ph.crd.PointGrid, GM : float,R : float) -> NDArray:
         CEl,l= self.normalklm(GM,R)
-        normal_shcs = ph.shc.Shc.from_zeros(nmax=20,mu=GM,r=R)
+        normal_shcs = ph.shc.Shc.from_zeros(nmax=20,mu=np.float64(GM),r=np.float64(R))
         normal_shcs.set_coeffs(n=l, m=np.zeros(l.shape,dtype=int), c=CEl)
         omega = self.omega
         points_r = points.r

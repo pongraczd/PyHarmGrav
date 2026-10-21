@@ -4,10 +4,10 @@ import os
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QPushButton, QStackedWidget, QGridLayout,
     QVBoxLayout, QGroupBox, QLabel, QLineEdit, QFileDialog, QHBoxLayout,
-    QCheckBox, QComboBox, QRadioButton, QButtonGroup, QScrollArea
+    QCheckBox, QComboBox, QRadioButton, QButtonGroup, QLayout, QSizePolicy
 )
 #from PyQt5.QtCore import QSize
-from PyQt5.QtGui import QGuiApplication,QIcon
+from PyQt5.QtGui import QGuiApplication, QIcon, QStandardItemModel
 from PyQt5.QtCore import QCoreApplication
 import datetime
 from .gshs import point_sh_synthesis, grid_sh_synthesis
@@ -81,7 +81,7 @@ def calc_grid(
     DTM_shcs_data=None, DTM_raster=None, tide_system_conversion=None,
     normal_field_removed=False,
 ):
-    result, coords = grid_sh_synthesis(
+    result, _, coords = grid_sh_synthesis(
         quantity=quantity,
         min_lat=min_lat,
         max_lat=max_lat,
@@ -149,10 +149,14 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         screen = QGuiApplication.primaryScreen()
-        geometry = screen.availableGeometry()
-        width = int(geometry.width()*0.5) 
-        height = int(geometry.height()*0.6)
-        self.resize(width, height)
+        if screen is not None:
+            geometry = screen.availableGeometry()
+            width = int(geometry.width() * 0.5)
+            height = int(geometry.height() * 0.6)
+            self.resize(width, height)
+        else:
+            width, height = 900, 600
+            self.resize(width, height)
 
         #self.setFixedSize(QSize(700, 640))
         self.setWindowTitle("PyHarmGrav GUI")
@@ -165,24 +169,14 @@ class MainWindow(QMainWindow):
         central_widget.setLayout(main_layout)
         self.setCentralWidget(central_widget)
 
-        scroll_area = QScrollArea()
-        scroll_area.setWidgetResizable(True)
-        scroll_content = QWidget()
-        content_layout = QVBoxLayout()
-        scroll_content.setLayout(content_layout)
-        scroll_area.setWidget(scroll_content)
-        main_layout.addWidget(scroll_area)
-
         # Panel 1: Geopotential model and reference system selection
         panel1 = QGroupBox("Geopotential model and reference system selection")
         panel1.setStyleSheet("QGroupBox { background-color: rgb(220, 220, 235); }")
         panel1_layout = QVBoxLayout()
         panel1.setLayout(panel1_layout)
 
-        ggm_text = QLabel('Global geopotential model of the Earth')
-        panel1_layout.addWidget(ggm_text)
-
         file_layout = QHBoxLayout()
+        file_layout.addWidget(QLabel('Geopotential model'))
         self.imported_ggm_file = QLineEdit()
         self.imported_ggm_file.setReadOnly(True)
         browse_input = QPushButton("... Browse")
@@ -202,7 +196,7 @@ class MainWindow(QMainWindow):
         file_layout.addWidget(self.use_GM_R)
         # NMIN
         GGM_additional_params = QHBoxLayout()
-        nmin = QVBoxLayout()
+        nmin = QHBoxLayout()
         nmin_text = QLabel('nmin')
         nmin.addWidget(nmin_text)
         self.nmin_input = QLineEdit()
@@ -212,7 +206,7 @@ class MainWindow(QMainWindow):
         GGM_additional_params.addLayout(nmin)
         
         # NMAX
-        nmax = QVBoxLayout()
+        nmax = QHBoxLayout()
         nmax_text = QLabel('nmax')
         nmax.addWidget(nmax_text)
         self.nmax_input = QLineEdit()
@@ -222,7 +216,7 @@ class MainWindow(QMainWindow):
         self.use_max_GGM.setChecked(True)
 
         #GM
-        GM = QVBoxLayout()
+        GM = QHBoxLayout()
         GM_text = QLabel('GM')
         GM.addWidget(GM_text)
         self.GM_input = QLineEdit()
@@ -233,7 +227,7 @@ class MainWindow(QMainWindow):
         GGM_additional_params.addLayout(GM)
 
         #R
-        scale = QVBoxLayout()
+        scale = QHBoxLayout()
         scale_text = QLabel('R')
         scale.addWidget(scale_text)
         self.scale_input = QLineEdit()
@@ -245,7 +239,7 @@ class MainWindow(QMainWindow):
         GGM_additional_params.addLayout(scale)
 
         ellipsoid_list = ["GRS80", "WGS84", "Custom"]
-        ellipsoid_set = QVBoxLayout()
+        ellipsoid_set = QHBoxLayout()
         ellipsoid_text = QLabel('Ellipsoid')
         ellipsoid_set.addWidget(ellipsoid_text)
         self.ell_combo_box = QComboBox()
@@ -452,7 +446,7 @@ class MainWindow(QMainWindow):
         # Panel 3: Calculated parameters and output selection (empty for now)
         panel3 = QGroupBox("Calculated parameters and output selection")
         panel3.setStyleSheet("QGroupBox { background-color: rgb(235, 220, 220); }")
-        panel_3_layout = QHBoxLayout()
+        panel_3_layout = QVBoxLayout()
         panel3.setLayout(panel_3_layout)  # Empty panel for now
 
         # Add widgets to panel 3 layout
@@ -484,7 +478,7 @@ class MainWindow(QMainWindow):
             ('T_xx', 'T_xx'), ('T_yy', 'T_yy'), ('T_zz', 'T_zz'),
             ('T_delta', 'T_delta'),
         ]
-        combo_selection = QVBoxLayout()
+        combo_selection = QHBoxLayout()
 
         self.quantity_combo_box1 = QComboBox()
         for code, label in self.quantities:
@@ -511,15 +505,14 @@ class MainWindow(QMainWindow):
 
         #panel_3_layout.addWidget(self.quantity_combo_box)
         panel_3_layout.addLayout(combo_selection)
-        panel_3_layout.addWidget(set_output_file)
-        panel_3_layout.addWidget(self.outfile_name)
-        panel_3_layout.addWidget(self.report)
+        output_layout = QHBoxLayout()
+        output_layout.addWidget(set_output_file)
+        output_layout.addWidget(self.outfile_name, 1)
+        output_layout.addWidget(self.report)
+        panel_3_layout.addLayout(output_layout)
         set_output_file.clicked.connect(self.open_file_dialog_outfile)
 
         # Panel 4: Buttons for run and exit
-        panel4 = QGroupBox()
-        panel4_layout = QVBoxLayout()
-
         panel4_layout1 = QHBoxLayout()
         StartButton = QPushButton('OK')
 
@@ -527,26 +520,31 @@ class MainWindow(QMainWindow):
 
         panel4_layout1.addWidget(StartButton)
         CloseButton = QPushButton('Close')
-        CloseButton.clicked.connect(self.close)
-        CloseButton.clicked.connect(QCoreApplication.instance().quit)
+        CloseButton.clicked.connect(self.close_window)
         panel4_layout1.addWidget(CloseButton)
 
-        panel4_layout2 = QHBoxLayout()
         self.feedback = QLabel('')
-        panel4_layout2.addWidget(self.feedback)
+        self.feedback.setWordWrap(True)
+        self.feedback.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        button_row = QGridLayout()
+        button_row.addWidget(self.feedback, 0, 0)
+        button_row.addLayout(panel4_layout1, 0, 1)
+        button_row.addWidget(QWidget(), 0, 2)
+        button_row.setColumnStretch(0, 1)
+        button_row.setColumnStretch(2, 1)
 
-        panel4_layout.addLayout(panel4_layout1)
-        panel4_layout.addLayout(panel4_layout2)
+        # Keep all controls in the initial window without a scroll area.
+        main_layout.addWidget(panel1)
+        main_layout.addWidget(panel2)
+        main_layout.addWidget(panel3)
+        main_layout.addLayout(button_row)
+        for layout in self.findChildren(QLayout):
+            layout.setSpacing(4)
+            if layout.contentsMargins().left() > 0:
+                layout.setContentsMargins(6, 6, 6, 6)
 
-        panel4.setLayout(panel4_layout)
-
-
-        # Add panels to main layout
-        content_layout.addWidget(panel1)
-        content_layout.addWidget(panel2)
-        content_layout.addWidget(panel3)
-        content_layout.addWidget(panel4)
-        content_layout.addStretch()
+    def close_window(self, _checked: bool = False) -> None:
+        self.close()
 
     def open_file_dialog(self):
         file_name, _ = QFileDialog.getOpenFileName(self, "Select GGM File", "", "All Files (*)")
@@ -598,9 +596,11 @@ class MainWindow(QMainWindow):
             self.quantity_combo_box3,
         ):
             gravity_vector_index = combo_box.findData('g')
-            gravity_vector_item = combo_box.model().item(gravity_vector_index)
-            if gravity_vector_item is not None:
-                gravity_vector_item.setEnabled(not is_grid)
+            model = combo_box.model()
+            if gravity_vector_index >= 0 and isinstance(model, QStandardItemModel):
+                gravity_vector_item = model.item(gravity_vector_index)
+                if gravity_vector_item is not None:
+                    gravity_vector_item.setEnabled(not is_grid)
             if is_grid and combo_box.currentData() == 'g':
                 combo_box.setCurrentIndex(0)
 
@@ -763,7 +763,7 @@ class MainWindow(QMainWindow):
                     report.close()
                 QCoreApplication.processEvents()
                 return
-            if self.report.isChecked():
+            if report is not None and self.report.isChecked():
                 t1 = datetime.datetime.now()
                 print(f'Computation started:                        {t1}',file=report)
                 print(f'Type of reference surface:                  {ref_surface_type}',file=report)
@@ -801,7 +801,7 @@ class MainWindow(QMainWindow):
                     report.close()
                 QCoreApplication.processEvents()
                 return
-            if self.report.isChecked():
+            if report is not None and self.report.isChecked():
                 print(f'Grid points in latitude direction:          {n_lat}',file=report)
                 print(f'Grid points in longitude direction:         {n_lon}',file=report)
                 print(f'Number of grid points:                      {n_points}',file=report)
@@ -882,9 +882,9 @@ class MainWindow(QMainWindow):
                 columns_str = ' | '.join(columns)
                 print('Exported data file contains the following columns:',file=report)
                 print(columns_str,file=report)
-                report.close()
-  
-                
+                if report is not None:
+                    report.close()
+
             QCoreApplication.processEvents()
         #else:
         #    pass
