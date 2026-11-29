@@ -16,3 +16,4 @@ topo_layers_potential_v2.ipynb
 *.pyd
 .vscode
 .codex
+input_data/GOCO2025s.gfc
