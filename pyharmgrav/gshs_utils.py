@@ -686,7 +686,7 @@ def SH_error_synthesis(points : ph.crd.PointGrid|ph.crd.PointSctr,shcs : ph.shc.
 
     :param n_workers: Worker threads for error propagation, default ``1``.
         For ``error='full'``, this controls only design-matrix construction.
-        Final covariance multiplication uses all available CPU cores.
+        Final covariance multiplication uses the existing BLAS and Dask threading settings.
     :type n_workers: int
     """
 

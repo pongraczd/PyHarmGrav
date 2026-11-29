@@ -3,16 +3,16 @@ import pyharm as ph
 import numpy as np
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
+from collections.abc import Callable
 from threadpoolctl import ThreadpoolController
 import math
 import os
-import tempfile
-import warnings
 import dask.array as da
 
 _ARRAY_CHUNK_THRESHOLD = 256 * 1024**2  # 256 MiB
 _DESIGN_MATRIX_BATCH_BYTES = 64 * 1024**2  # per construction worker
-_COVARIANCE_BATCH_BYTES = 64 * 1024**2  # design rows per propagation batch
+_COVARIANCE_BATCH_BYTES = 64 * 1024**2  # row block when preparing reduced covariance
+_LEGENDRE_XNUM_THRESHOLD = 1000
 
 
 def _numpy_blas_controller():
@@ -53,43 +53,47 @@ class _ArrayView:
 def _source_dir(array):
     """Directory holding the file behind ``array`` if it is a file-backed memmap, else None.
 
-    Temporary arrays derived from a memory-mapped source are created in this
-    directory so they end up on the same disk. Falls back to None (the system
-    temp directory) if the source is not file-backed or its directory is not writable.
+    Derived matrix files use this directory. Assume it is writable; file
+    creation errors propagate to the caller without choosing another directory.
     """
     filename = array.filename if isinstance(array, np.memmap) else None
     if filename is None:
         return None
-    directory = os.path.dirname(os.path.abspath(filename))
-    if not os.access(directory, os.W_OK):
-        warnings.warn(f'{directory!r} is not writable; temporary arrays will use the default temp directory')
-        return None
-    return directory
+    return os.path.dirname(os.path.abspath(filename))
 
 
-def _temp_memmap(stack, shape, dtype, directory):
-    """Create a zero-initialised memmap backed by a temporary file in ``directory``.
+def _matrix_path(covmat, directory, name, nmax):
+    """Persistent output beside the covariance, or in cwd for an in-memory source."""
+    filename = covmat.filename if isinstance(covmat, np.memmap) else None
+    source = os.path.splitext(os.path.basename(filename))[0] if filename is not None else 'covariance'
+    return os.path.join(directory or os.getcwd(), f'{name}_{source}_nmax{nmax}.npy')
 
-    The file is deleted when ``stack`` closes (the mapping is released first).
-    ``directory=None`` uses the system temp directory.
-    """
-    f = stack.enter_context(tempfile.TemporaryFile(prefix='pyharmgrav_', suffix='.dat', dir=directory))
-    arr = np.memmap(f, dtype=dtype, mode='w+', shape=shape)
-    # Release the mapping before closing/removing its file on Windows.
+
+def _persistent_memmap(stack, shape, dtype, filename):
+    """Overwrite a named .npy file and close its mapping without deleting the file."""
+    print(f'Writing matrix file: {filename}')
+    arr = np.lib.format.open_memmap(filename, dtype=dtype, mode='w+', shape=shape)
+    # ExitStack runs both callbacks even if flushing fails, and never deletes.
     stack.callback(arr._mmap.close)
+    stack.callback(arr.flush)
     return arr
 
 
 def _prepare_covariance(covmat, covmat_type, nmax, nmax_max, stack, directory):
     """Return the degree-2..nmax covariance block as a full square matrix.
 
-    If ``directory`` is given, a reduced copy is written to a temporary memmap
-    there (in row blocks, so the source is never fully loaded); otherwise it is built in RAM.
+    Memmap inputs use a persistent CXX_<source>_nmax<N>.npy file, overwritten
+    on each call. ``stack`` flushes and closes the mapping but keeps the file.
+    Ordinary arrays stay in RAM unless a directory is explicitly requested.
     """
     if covmat_type == 'full' and nmax == nmax_max:
         return covmat
     n_sel = (nmax + 1)**2 - 4
-    out = None if directory is None else _temp_memmap(stack, (n_sel, n_sel), covmat.dtype, directory)
+    use_memmap = isinstance(covmat, np.memmap) or directory is not None
+    out = None
+    if use_memmap:
+        filename = _matrix_path(covmat, directory, 'CXX', nmax)
+        out = _persistent_memmap(stack, (n_sel, n_sel), covmat.dtype, filename)
     if covmat_type == 'upper':
         return decompress_symmetric_matrix(covmat, nmax=nmax, out=out)
     indices = np.flatnonzero(generate_CSnm(covmat.shape[0])[:, 1] <= nmax)
@@ -111,14 +115,36 @@ def _check_sorted(arr):
         raise ValueError('array is not sorted')
 
 
+def _normalize_radii(r, lat) -> np.ndarray:
+    """Return one finite positive radius per latitude or scattered point."""
+    r = np.asarray(r, dtype=float)
+    lat_shape = np.shape(lat)
+    if r.ndim == 0:
+        r = np.full(lat_shape, r.item())
+    elif r.shape != lat_shape:
+        raise ValueError('r must be a scalar or an array of the same shape as lat')
+    if not np.all(np.isfinite(r)) or np.any(r <= 0):
+        raise ValueError('r must contain finite positive radii')
+    return r
+
+
 def gshs_point(pnt : ph.crd.PointSctr | ph.crd.PointGrid |None,shcs : ph.shc.Shc | np.ndarray,nmax : int, error : None|str = None,lat : np.ndarray | None = None,
-               lon : np.ndarray | None = None,r : np.ndarray | float | None = None, ptype : str | None = None,
-                quantity: str = 'potential',n_workers : int = 1, GM : float|None=None,R : float|None=None ,covmat_type: str|None=None) -> np.ndarray:
+               lon : np.ndarray | None = None,r : np.ndarray | float | int | None = None, ptype : str | None = None,
+                quantity: str = 'potential',n_workers : int = 1, GM : float|None=None,R : float|None=None ,covmat_type: str|None=None,
+                custom_degree_weights: Callable | None = None) -> np.ndarray:
     """Evaluate a spherical-harmonic model at scattered points or a grid.
     Spherical coordinates are expected in radians for latitude and longitude, and m for radius.
     Coordinates may be supplied either as pyharm.crd.PointSctr or pyharm.crd.PointGrid instances,
     or as separate arrays. If a point container is provided, the ``lat``, ``lon``, ``r``, and ``ptype``
     arguments must be omitted. If a point container is not provided, the coordinates must be supplied explicitly.
+
+    Legendre evaluation uses ``plm`` when the maximum synthesis degree is
+    below 1000 and ``xnum`` at degree 1000 and above.
+
+    For full covariance propagation, disk-backed intermediate matrices remain
+    as AT_<source>_nmax<N>.npy and CXX_<source>_nmax<N>.npy beside the covariance
+    file (or in the working directory for an in-memory source). Existing files
+    with those names are overwritten; the caller is responsible for deleting them.
 
     :param pnt: Point container to evaluate. If provided, ``lat``, ``lon``,
         ``r``, and ``ptype`` must be omitted. If ``None``, coordinates must be
@@ -138,18 +164,18 @@ def gshs_point(pnt : ph.crd.PointSctr | ph.crd.PointGrid |None,shcs : ph.shc.Shc
     :type lat: numpy.ndarray or None
     :param lon: Longitudes in radians when ``pnt`` is ``None``.
     :type lon: numpy.ndarray or None
-    :param r: Radial coordinates in the model's units when ``pnt`` is
-        ``None``. For grid input, this may be a scalar or an array with the
-        same shape as ``lat``.
-    :type r: numpy.ndarray or float or None
+    :param r: Finite positive radial coordinates in the model's units when
+        ``pnt`` is ``None``. Both layouts accept a scalar or an array with
+        the same shape as ``lat`` (one radius per latitude for grids).
+    :type r: numpy.ndarray or float or int or None
     :param ptype: Input layout when ``pnt`` is ``None``. Use ``'sctr'`` or
         ``'scattered'`` for scattered points, or ``'grid'`` for a grid.
         Defaults to ``'sctr'`` when omitted.
     :type ptype: str or None
     :param n_workers: Number of worker threads to use for parallel
         computation. For ``error='full'``, this controls only design-matrix
-        construction. Final covariance multiplication uses all available CPU
-        cores independently of this parameter.
+        construction. Final covariance multiplication uses the existing BLAS
+        and Dask threading settings independently of this parameter.
     :type n_workers: int
     :param GM: Gravitational parameter, required for full covariance
         propagation.
@@ -170,6 +196,11 @@ def gshs_point(pnt : ph.crd.PointSctr | ph.crd.PointGrid |None,shcs : ph.shc.Shc
         To compute gravity disturbance rather than gravity anomaly, use
         ``'gravity'`` with corrected coefficients.
     :type quantity: str
+    :param custom_degree_weights: Optional callable taking the degree array
+        ``n = 0, ..., nmax`` and returning one multiplier per degree or a
+        scalar. Only allowed with ``quantity='none'`` to avoid double
+        scaling. Applied to both field synthesis and uncertainty propagation.
+    :type custom_degree_weights: callable or None
     :return: Evaluated values. Scattered input returns a one-dimensional
         array; grid input returns an array with shape
         ``(lat.size, lon.size)``.
@@ -177,8 +208,11 @@ def gshs_point(pnt : ph.crd.PointSctr | ph.crd.PointGrid |None,shcs : ph.shc.Shc
 
     :raises ValueError: If mutually exclusive arguments are supplied, if
         ``pnt`` has an unsupported type, or if ``ptype`` has an unsupported
-        value.
+        value, or if custom degree weights are supplied with a quantity
+        other than ``'none'``.
     """
+    if custom_degree_weights is not None and quantity != 'none':
+        raise ValueError("custom_degree_weights can only be used with quantity='none' to avoid double scaling")
     assert quantity in ('none','potential','gravity','gravity_gradient','gravity_anomaly'), 'Unsupported value for quantity'
     if isinstance(pnt,ph.crd.PointSctr):
         if (lat is not None) or (lon is not None) or (r is not None):
@@ -186,85 +220,79 @@ def gshs_point(pnt : ph.crd.PointSctr | ph.crd.PointGrid |None,shcs : ph.shc.Shc
         lat = pnt.lat
         lon = pnt.lon
         r = pnt.r
-        f = _gshs_point_sctr(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R)
+        f = _gshs_point_sctr(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R,custom_degree_weights=custom_degree_weights)
     elif isinstance(pnt,ph.crd.PointGrid):
         if (lat is not None) or (lon is not None) or (r is not None):
             raise ValueError('Cannot specify pnt and (lat,lon,r,ptype) too, they are mutually exclusive if pnt is given (lat,lon,r,ptype) must be all None')
         lat = pnt.lat
         lon = pnt.lon
         r = pnt.r
-        f = _gshs_point_grid(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R)
+        f = _gshs_point_grid(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R,custom_degree_weights=custom_degree_weights)
     elif pnt is None:
         if ptype is None:
             ptype = 'sctr'
         if (lat is None) or (lon is None) or (r is None):
             raise ValueError()
         if ptype in ('scattered','sctr'):
-            f = _gshs_point_sctr(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R)
+            f = _gshs_point_sctr(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R,custom_degree_weights=custom_degree_weights)
         elif ptype == 'grid':
-            f = _gshs_point_grid(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R)
+            f = _gshs_point_grid(lat,lon,r,shcs,nmax,error,quantity,n_workers=n_workers,covmat_type=covmat_type,GM=GM,R=R,custom_degree_weights=custom_degree_weights)
         else:
             raise ValueError('Unsupported value for ptype')
     else:
         raise ValueError('Unsupported input data type for pnt')
     return f
 
-def _gshs_point_sctr(lat : np.ndarray,lon : np.ndarray,r : np.ndarray | float,shcs : ph.shc.Shc | np.ndarray,nmax : int|None,error : None|str,quantity : str,n_workers : int = 1, covmat_type : None|str=None, GM : float|None=None, R : float|None=None) -> np.ndarray:
-    # Full covariance manages its own worker and BLAS thread limits.
+def _gshs_point_sctr(lat : np.ndarray,lon : np.ndarray,r : np.ndarray | float | int,shcs : ph.shc.Shc | np.ndarray,nmax : int|None,error : None|str,quantity : str,n_workers : int = 1, covmat_type : None|str=None, GM : float|None=None, R : float|None=None, custom_degree_weights: Callable | None = None) -> np.ndarray:
+    # Full covariance preserves the existing BLAS and Dask threading settings.
     if error == 'full':
         assert covmat_type is not None,'covmat_type must be specified'
         assert isinstance(shcs, np.ndarray),"covariance marix must be a numpy array"
         assert (GM is not None) and (R is not None), "GM and R must be specified for covariance matrix"
-        return _gshs_point_err_covmat_serial(lat,lon,r,shcs,nmax,GM,R,quantity,type='sctr',covmat_type=covmat_type,n_workers=n_workers)
+        return _gshs_point_err_covmat_serial(lat,lon,r,shcs,nmax,GM,R,quantity,type='sctr',covmat_type=covmat_type,n_workers=n_workers,custom_degree_weights=custom_degree_weights)
 
+    r = _normalize_radii(r, lat)
     # The workers use NumPy BLAS and serial Legendre routines.
     with _numpy_blas_controller().limit(limits=1):
         def worker(lat_chunk, lon_chunk, r_chunk):
             if error in [None,'variance_only']:
                 assert isinstance(shcs, ph.shc.Shc),"shcs must be a ph.shc.Shc object"
                 error_bool: bool = True if error is not None else False
-                return _gshs_point_serial(lat_chunk, lon_chunk, r_chunk, shcs, nmax, error_bool, quantity, type='sctr')
+                return _gshs_point_serial(lat_chunk, lon_chunk, r_chunk, shcs, nmax, error_bool, quantity, type='sctr',custom_degree_weights=custom_degree_weights)
         if n_workers > 1:
             n_workers = min(n_workers, len(lat))
             print(f"Using {n_workers} threads for parallel computation.")
             lat_chunks = np.array_split(lat, n_workers)
             lon_chunks = np.array_split(lon, n_workers)
-            if isinstance(r,np.ndarray):
-                r_chunks = np.array_split(r, n_workers)
-            elif isinstance(r,float):
-                r_chunks = [r for _ in range(n_workers)]
+            r_chunks = np.array_split(r, n_workers)
             with ThreadPoolExecutor(max_workers=n_workers) as executor:
                 results = executor.map(worker, lat_chunks, lon_chunks, r_chunks)
                 return np.concatenate(list(results)) # type: ignore
         else:
             return worker(lat,lon,r) # type: ignore
 
-def _gshs_point_grid(lat : np.ndarray,lon : np.ndarray,r : np.ndarray | float,shcs : ph.shc.Shc|np.ndarray,nmax : int|None,error : None|str,quantity : str,n_workers : int = 1, covmat_type : None|str=None, GM : float|None=None, R : float|None=None) -> np.ndarray:
-    # Full covariance manages its own worker and BLAS thread limits.
+def _gshs_point_grid(lat : np.ndarray,lon : np.ndarray,r : np.ndarray | float | int,shcs : ph.shc.Shc|np.ndarray,nmax : int|None,error : None|str,quantity : str,n_workers : int = 1, covmat_type : None|str=None, GM : float|None=None, R : float|None=None, custom_degree_weights: Callable | None = None) -> np.ndarray:
+    # Full covariance preserves the existing BLAS and Dask threading settings.
     if error == 'full':
         assert covmat_type is not None,'covmat_type must be specified'
         assert isinstance(shcs, np.ndarray),"covariance marix must be a numpy array"
         assert (GM is not None) and (R is not None), "GM and R must be specified for covariance matrix"
-        return _gshs_point_err_covmat_serial(lat,lon,r,shcs,nmax,GM,R,quantity,type='grid',covmat_type=covmat_type,n_workers=n_workers)
+        return _gshs_point_err_covmat_serial(lat,lon,r,shcs,nmax,GM,R,quantity,type='grid',covmat_type=covmat_type,n_workers=n_workers,custom_degree_weights=custom_degree_weights)
 
+    r = _normalize_radii(r, lat)
     # The workers use NumPy BLAS and serial Legendre routines.
     with _numpy_blas_controller().limit(limits=1):
         def worker(lat_chunk, lon_chunk, r_chunk):
             if error in [None,'variance_only']:
                 assert isinstance(shcs, ph.shc.Shc),"shcs must be a ph.shc.Shc object"
                 error_bool: bool = True if error is not None else False
-                return _gshs_point_serial(lat_chunk, lon_chunk, r_chunk, shcs, nmax, error_bool, quantity, type='grid')
+                return _gshs_point_serial(lat_chunk, lon_chunk, r_chunk, shcs, nmax, error_bool, quantity, type='grid',custom_degree_weights=custom_degree_weights)
         if n_workers > 1:
             n_workers = min(n_workers, len(lat))
             print(f"Using {n_workers} threads for parallel computation.")
             lat_chunks = np.array_split(lat, n_workers)
             lon_chunks = [lon for _ in range(n_workers)]
-            if isinstance(r,np.ndarray):
-                r_chunks = np.array_split(r, n_workers)
-            elif isinstance(r,float):
-                r_chunks = [r for _ in range(n_workers)]
-            else:
-                raise ValueError('r must be a float or an array')
+            r_chunks = np.array_split(r, n_workers)
             with ThreadPoolExecutor(max_workers=n_workers) as executor:
                 results = executor.map(worker, lat_chunks, lon_chunks, r_chunks)
                 return np.concatenate(list(results)) #type:ignore
@@ -272,7 +300,9 @@ def _gshs_point_grid(lat : np.ndarray,lon : np.ndarray,r : np.ndarray | float,sh
             return worker(lat,lon,r) # type: ignore
 
 
-def _get_factors(quantity : str,n : np.ndarray,GM : float,R : float) -> tuple[float,np.ndarray,np.ndarray]:
+def _get_factors(quantity : str,n : np.ndarray,GM : float,R : float,custom_degree_weights: Callable | None = None) -> tuple[float,np.ndarray,np.ndarray]:
+    if custom_degree_weights is not None and quantity != 'none':
+        raise ValueError("custom_degree_weights can only be used with quantity='none' to avoid double scaling")
     if quantity == 'none':
         tk = 1
         tf = np.ones(n.shape)
@@ -295,15 +325,13 @@ def _get_factors(quantity : str,n : np.ndarray,GM : float,R : float) -> tuple[fl
         tl = n + 3
     else:
         raise ValueError('Unsupported value for quantity')
+    if custom_degree_weights is not None:
+        tf = tf * custom_degree_weights(n)
     return (tk, tf, tl)
 
-def _gshs_point_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float,shcs : ph.shc.Shc,nmax : int|None,error : bool,quantity : str,type : str) -> np.ndarray:
+def _gshs_point_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float|int,shcs : ph.shc.Shc,nmax : int|None,error : bool,quantity : str,type : str, custom_degree_weights: Callable | None = None) -> np.ndarray:
+    r = _normalize_radii(r, lat)
     if type == 'grid':
-        if isinstance(r,float):
-            r = np.ones(lat.shape) * r
-        elif isinstance(r,np.ndarray):
-            if r.shape != lat.shape:
-                raise ValueError('r must be a float or an array of the same shape as lat')
         _check_sorted(lat)
         _check_sorted(lon)
 
@@ -334,7 +362,8 @@ def _gshs_point_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float,sh
     cos_m_lon = np.ones(len(lon))
     sin_m_lon = np.zeros(len(lon))
     
-    tk, tf, tl = _get_factors(quantity,n,GM,R)
+    tk, tf, tl = _get_factors(quantity,n,GM,R,custom_degree_weights=custom_degree_weights)
+    legendre_method = 'plm' if nmax < _LEGENDRE_XNUM_THRESHOLD else 'xnum'
 
     for m in range(0,nmax+1):
         # calculate only the valid triangular n >= m part.
@@ -344,7 +373,9 @@ def _gshs_point_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float,sh
         Cnm = C_nm_all[m:, m]
         Snm = S_nm_all[m:, m]
         TF = tf[None, :] * (R / r[:, None]) ** (tl[None, :]) # type: ignore
-        TFP = TF[:, m:] * assoc_legendre(degrees, theRAD, order=m)
+        # At high degrees, preserve tiny diagonal seeds to prevent
+        # underflow rounding from producing spurious latitude bands.
+        TFP = TF[:, m:] * assoc_legendre(degrees, theRAD, order=m, method=legendre_method)
 
         if error:
             TFP2 = TFP**2
@@ -375,7 +406,7 @@ def _gshs_point_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float,sh
     # Scale the field or its standard deviation by GM/R.
     return field * tk
 
-def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float,covmat : np.ndarray,nmax : int|None, GM: float, R: float, quantity : str,type : str, covmat_type = 'full', n_workers: int = 1) -> np.ndarray:
+def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarray|float|int,covmat : np.ndarray,nmax : int|None, GM: float, R: float, quantity : str,type : str, covmat_type = 'full', n_workers: int = 1,custom_degree_weights: Callable | None = None) -> np.ndarray:
     """Propagate degree-2-and-higher coefficient covariance to standard deviations.
 
     Coefficients are ordered by order, degree, then cosine/sine. Packed upper
@@ -383,14 +414,17 @@ def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarr
     scattered radii are scalar or one per point.
 
     n_workers controls only AT construction. Final covariance multiplication
-    uses all available CPU cores: BLAS threads for an unchunked matrix, or
-    Dask workers with one BLAS thread each for a chunked matrix. Chunked
-    propagation completes one point batch before scheduling the next.
-    AT uses a temporary memory-mapped file at or above the chunking threshold;
-    the file is removed after propagation, including when computation fails.
-    If covmat is a file-backed np.memmap, every temporary memmap (AT and any
-    reduced copy of covmat) is created in the same directory as that file, so
-    it lives on the same disk; otherwise the system temp directory is used.
+    preserves the existing BLAS and Dask threading settings. Chunked
+    propagation submits the full AT and CXX arrays in one lazy Dask graph.
+    AT uses AT_<source>_nmax<N>.npy at or above the chunking threshold.
+    Prepared covariance matrices from memmap inputs use CXX_<source>_nmax<N>.npy.
+    These are ordinary persistent files next to the source covariance; an
+    in-memory source uses the current working directory for disk-backed AT.
+    Existing files with those names are overwritten. Mappings are flushed and
+    closed on success or failure, but files remain for the caller to delete.
+    File creation errors propagate; the system temporary directory is never
+    used. Calls targeting the same filenames must not run concurrently.
+    The source covariance remains open and unchanged.
     """
     if type not in ('grid', 'sctr', 'scattered'):
         raise ValueError('Invalid value for `type`')
@@ -409,13 +443,7 @@ def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarr
     if type != 'grid' and lon.shape != lat.shape:
         raise ValueError('lat and lon must have the same shape for scattered points')
 
-    r = np.asarray(r, dtype=float)
-    if r.ndim == 0:
-        r = np.full(lat.shape, r.item())
-    elif r.shape != lat.shape:
-        raise ValueError('r must be a scalar or an array of the same shape as lat')
-    if not np.all(np.isfinite(r)) or np.any(r <= 0):
-        raise ValueError('r must contain finite positive radii')
+    r = _normalize_radii(r, lat)
 
     if type == 'grid':
         _check_sorted(lat)
@@ -455,20 +483,19 @@ def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarr
         raise ValueError('Invalid value for nmax (too high)')
 
     n = np.arange(nmax + 1)
-    tk, tf, tl = _get_factors(quantity,n,GM,R)
+    tk, tf, tl = _get_factors(quantity,n,GM,R,custom_degree_weights=custom_degree_weights)
 
-    # Temporary memmaps (reduced covariance, design matrix) go to the same disk as the source memmap.
-    tmpdir = _source_dir(covmat)
+    directory = _source_dir(covmat)
     threshold = _ARRAY_CHUNK_THRESHOLD
     with ExitStack() as stack:
         print('Preparing covariance matrix ...')
-        CXX = _prepare_covariance(covmat, covmat_type, nmax, nmax_max, stack, tmpdir)
+        CXX = _prepare_covariance(covmat, covmat_type, nmax, nmax_max, stack, directory)
         n_covmat = CXX.shape[0]
         AT_shape = (size, n_covmat)
         chunk_AT = size * n_covmat * np.dtype(float).itemsize >= threshold
         if chunk_AT:
-            print('Using a temporary memory-mapped design matrix')
-            AT = _temp_memmap(stack, AT_shape, float, tmpdir)
+            AT = _persistent_memmap(stack, AT_shape, float,
+                                    _matrix_path(covmat, directory, 'AT', nmax))
         else:
             AT = np.zeros(AT_shape)
 
@@ -499,33 +526,16 @@ def _gshs_point_err_covmat_serial(lat : np.ndarray,lon : np.ndarray,r : np.ndarr
         if isinstance(AT, np.memmap):
             AT.flush()
         print('Computing design matrix finished. Multiplying with covariance matrix ...')
-        multiplication_workers = os.cpu_count() or 1
         # Reuse the single prepared CXX without copying/hashing its contents.
         if CXX.nbytes > threshold or chunk_AT:
-            if CXX.nbytes > threshold:
-                print('Using dask to chunk covariance matrix')
-                CXX_da = da.from_array(_ArrayView(CXX), chunks=(2000, 2000), name=False, asarray=False)
-            else:
-                CXX_da = CXX
-            batch_rows = max(1, min(2000, _COVARIANCE_BATCH_BYTES // (n_covmat * AT.itemsize)))
-            if chunk_AT:
-                print('Using dask to chunk design matrix')
-                AT_da = da.from_array(_ArrayView(AT), chunks=(batch_rows, 2000), name=False, asarray=False)
-            else:
-                AT_da = AT
-            print(f'Propagating covariance in batches of {batch_rows} points with {multiplication_workers} Dask threads.')
-            field_err = np.empty(size)
-            # Keep partial products from separate point batches out of memory
-            # together, and avoid nested multithreaded BLAS pools.
-            with _numpy_blas_controller().limit(limits=1):
-                for first in range(0, size, batch_rows):
-                    last = min(first + batch_rows, size)
-                    AT_batch = AT_da[first:last]
-                    field_err_da = da.sum((AT_batch @ CXX_da) * AT_batch,axis=1)
-                    field_err[first:last] = field_err_da.compute(scheduler='threads', num_workers=multiplication_workers)
+            print('Using dask to chunk the full covariance and design matrices')
+            CXX_da = da.from_array(_ArrayView(CXX), chunks=(2000, 2000), name=False, asarray=False) #type:ignore
+            AT_da = da.from_array(_ArrayView(AT), chunks=(2000, 2000), name=False, asarray=False) #type:ignore
+            # Let Dask schedule all point and coefficient chunks together.
+            field_err_da = da.sum((AT_da @ CXX_da) * AT_da,axis=1)
+            field_err = field_err_da.compute(scheduler='threads')
         else:
-            with _numpy_blas_controller().limit(limits=multiplication_workers):
-                field_err = np.sum((AT @ CXX) * AT,axis=1)
+            field_err = np.sum((AT @ CXX) * AT,axis=1)
     if type == 'grid':
         field_err = field_err.reshape(len(lat),len(lon))
     return abs(tk) * np.sqrt(field_err)
@@ -543,6 +553,7 @@ def _fill_design_matrix(AT,lat,lon,r,nmax,R,tf,tl,type):
     sin_m_lon = np.zeros(len(lon))
 
     TF = tf[None, :] * (R / r[:, None]) ** tl[None, :]
+    legendre_method = 'plm' if nmax < _LEGENDRE_XNUM_THRESHOLD else 'xnum'
     start_col = 0
     for m in range(0,nmax+1):
         first_degree = max(2, m)
@@ -551,7 +562,8 @@ def _fill_design_matrix(AT,lat,lon,r,nmax,R,tf,tl,type):
             len_deg = len(degrees)*2
         else:
             len_deg = len(degrees)
-        TFP = TF[:, first_degree:] * assoc_legendre(degrees, theRAD, order=m)
+        # Use the same degree-dependent method as coefficient synthesis.
+        TFP = TF[:, first_degree:] * assoc_legendre(degrees, theRAD, order=m, method=legendre_method)
         if type == 'grid':
             if m>0:
                 AT[:,start_col:start_col+len_deg:2] =  (TFP[:, None, :] * cos_m_lon[None, :, None]).reshape(size, len(degrees))

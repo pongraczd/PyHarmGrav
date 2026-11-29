@@ -89,7 +89,7 @@ def point_sh_synthesis(points : NDArray,shcs_data : str | ph.shc.Shc , points_ty
     :type covmat_type: str | None
     :param n_workers: Worker threads for error propagation, default ``1``.
         For ``error='full'``, this controls only design-matrix construction.
-        Final covariance multiplication uses all available CPU cores.
+        Final covariance multiplication uses the existing BLAS and Dask threading settings.
     :type n_workers: int
 
     :return: Tuple ``(values, errors)`` containing the synthesized quantity at
@@ -284,7 +284,7 @@ def grid_sh_synthesis(quantity : str, min_lat : float, max_lat : float, min_lon 
     :type covmat_type: str or None
     :param n_workers: Worker threads for error propagation, default ``1``.
         For ``error='full'``, this controls only design-matrix construction.
-        Final covariance multiplication uses all available CPU cores.
+        Final covariance multiplication uses the existing BLAS and Dask threading settings.
     :type n_workers: int
 
     :returns: A tuple ``(values, errors, coords)`` where ``values`` is the
