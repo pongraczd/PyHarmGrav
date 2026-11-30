@@ -5,6 +5,7 @@ scipy
 h5py
 rasterio
 threadpoolctl
+dask[array]
 xarray
 rioxarray
 netCDF4

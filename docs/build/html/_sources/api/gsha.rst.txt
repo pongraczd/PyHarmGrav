@@ -16,19 +16,12 @@ Layered Earth models
    :members:
    :member-order: bysource
 
-Spherical harmonic analysis
----------------------------
+Utilities
+---------
 
 Use :meth:`CrustModel.model_SH_analysis` for the full model or
 :func:`layer_SH_analysis` for a single layer supplied as arrays.
 
 .. autofunction:: pyharmgrav.gsha.layer_SH_analysis
 
-Isostatic and layer utilities
------------------------------
-
 .. autofunction:: pyharmgrav.gsha.Airy_iso_surf
-
-.. autofunction:: pyharmgrav.gsha.layerVolume
-
-.. autofunction:: pyharmgrav.gsha.check_scalar

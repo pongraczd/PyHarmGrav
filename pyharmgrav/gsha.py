@@ -7,15 +7,8 @@ import os
 import copy
 from dataclasses import dataclass
 
-def check_scalar(x):
-    """Test whether a value is a scalar with float conversion support.
-
-    :param x: Value to test.
-    :type x: object
-    :return: Whether :func:`numpy.isscalar` recognizes the value as a scalar
-        and it implements :class:`typing.SupportsFloat`.
-    :rtype: bool
-    """
+def _check_scalar(x):
+    """Check whether a scalar supports float conversion."""
     return isinstance(x,SupportsFloat) and np.isscalar(x)
 
 @dataclass
@@ -65,11 +58,11 @@ class CrustModel:
 
     @classmethod
     def from_files(cls,input_folder : str,n_layers : int, Re : float, nmax : int|None, GM : float|None, height_scale : float = 1.0, dens_scale : float = 1.0,lowest_bound : float|None = None):
-        """Create a model backed by CRUST-style text matrices.
+        """Create a model from two-dimensional arrays stored in plain-text files.
 
         For each layer number i starting at 1, use files named ``map-bd{i}``
-        for the upper boundary and ``map-ro{i}`` for the density. The matrices
-        are read when a layer is imported or exported.
+        for the upper boundary and ``map-ro{i}`` for the density. The files
+        are read with :func:`numpy.loadtxt` when a layer is imported or exported.
 
         :param input_folder: Directory containing the boundary and density files.
         :param n_layers: Number of layers to load.
@@ -105,7 +98,10 @@ class CrustModel:
 
 
     def to_files(self, output_folder: str | os.PathLike, fmt: str = '%.3f') -> None:
-        """Write boundary and density matrices for :meth:`from_files`.
+        """Write model layers to a specified folder as plain-text files.
+
+        Each file contains a two-dimensional array readable by
+        :func:`numpy.loadtxt`.
 
         Export all boundaries as ``map-bd1`` through ``map-bd{n_layers+1}``
         and densities as ``map-ro1`` through ``map-ro{n_layers}``. File-backed
@@ -129,7 +125,7 @@ class CrustModel:
         def read_matrix(value):
             if isinstance(value, (str, os.PathLike)):
                 data = np.loadtxt(value, ndmin=2)
-            elif isinstance(value, np.ndarray) or check_scalar(value):
+            elif isinstance(value, np.ndarray) or _check_scalar(value):
                 data = np.asarray(value)
             else:
                 raise ValueError('Boundary or density must be a filename, array or scalar')
@@ -228,14 +224,14 @@ class CrustModel:
                 L = np.loadtxt(flower) * self.height_scale
             else:
                 L = flower * self.height_scale
-        elif check_scalar(fupper) and (isinstance(flower,str) or isinstance(flower,np.ndarray)):
+        elif _check_scalar(fupper) and (isinstance(flower,str) or isinstance(flower,np.ndarray)):
             fupper = float(fupper)
             if isinstance(flower,str):
                 L = np.loadtxt(flower) * self.height_scale
             else:
                 L = flower * self.height_scale
             U = fupper * np.ones(L.shape) * self.height_scale
-        elif check_scalar(flower) and (isinstance(fupper,str) or isinstance(fupper,np.ndarray)):
+        elif _check_scalar(flower) and (isinstance(fupper,str) or isinstance(fupper,np.ndarray)):
             flower = float(flower)
             if isinstance(fupper,str):
                 U = np.loadtxt(fupper) * self.height_scale
@@ -247,7 +243,7 @@ class CrustModel:
 
         if isinstance(fdens,str):
             dens = np.loadtxt(fdens) * self.dens_scale
-        elif check_scalar(fdens) or isinstance(fdens,np.ndarray):
+        elif _check_scalar(fdens) or isinstance(fdens,np.ndarray):
             dens = fdens * np.ones(U.shape) * self.dens_scale 
         else:
             raise ValueError('Unknown Type')
@@ -289,7 +285,7 @@ class CrustModel:
 
         for i in range(1,self.n_layers+1):
             U,L,dens = self.import_layer(i)
-            if check_scalar(U):
+            if _check_scalar(U):
                 meanFix = U
             else:
                 meanFix = U.max()
@@ -328,7 +324,7 @@ class CrustModel:
         volume = 0
         for i in range(first_layer, last_layer + 1):
             U, L, dens = self.import_layer(i)
-            layer_volume = layerVolume(self.Re, U, L)
+            layer_volume = _layer_volume(self.Re, U, L)
             mass += layer_volume * dens
             volume += layer_volume
         if np.any(volume == 0):
@@ -408,12 +404,12 @@ class CrustModel:
         weight_sum = 0
         for i in range(1, self.n_layers):
             U, L, dens = self.import_layer( i)
-            V = layerVolume(Re,U, L)
+            V = _layer_volume(Re,U, L)
             layers_mass += V * dens
             weight_sum += V
 
         # last layer volume
-        V_last = layerVolume(Re,U_last, L_last)
+        V_last = _layer_volume(Re,U_last, L_last)
         weight_sum += V_last
 
         # get a priori density for last layer
@@ -431,7 +427,7 @@ class CrustModel:
             print(f'Average litosphere density computed from model used : {rho_litho} kg/m3')
 
         # compute density of last layer based on Pratt isostasy
-        rho_val = (layerVolume(Re,0,-1*D_p)*rho_litho - layers_mass)/(V_last)
+        rho_val = (_layer_volume(Re,0,-1*D_p)*rho_litho - layers_mass)/(V_last)
         if replace:
             self.layers[self.n_layers-1].dens = rho_val / self.dens_scale
         else:
@@ -439,18 +435,16 @@ class CrustModel:
 
 
     def compute_Pratt_compensation_weighted(self, rho_m0: float, sigma_m : float, sigma_litho : float, rho_litho=None, replace = True):
-        """Estimate deepest-layer density with a prior and a Pratt constraint.
+        """Estimate the deepest-layer density using two standard deviations.
 
-        In each column, balance the deviation from ``rho_m0`` against the
-        misfit to the reference column mass expressed as a density. Weight
-        each squared residual by the inverse of its variance. The same
-        deepest-layer uniformity requirements apply as in
-        :meth:`compute_Pratt_compensation`.
+        One standard deviation applies to the density of the last layer.
+        The other applies to the difference between the modelled and
+        reference column densities.
 
         :param rho_m0: Prior density of the deepest layer in kg/m³.
         :param sigma_m: Standard deviation of the prior layer density in kg/m³.
-        :param sigma_litho: Standard deviation of the reference lithosphere
-            density in kg/m³.
+        :param sigma_litho: Standard deviation of the difference between the
+            modelled and reference column densities, in kg/m³.
         :param rho_litho: Reference lithosphere density in kg/m³. If ``None``,
             use the mean of the input columns' volume-weighted densities.
         :type rho_litho: float or None
@@ -480,12 +474,12 @@ class CrustModel:
         weight_sum = 0
         for i in range(1, self.n_layers):
             U, L, dens = self.import_layer(i)
-            V = layerVolume(Re,U, L)
+            V = _layer_volume(Re,U, L)
             layers_mass += V * dens
             weight_sum += V
 
         # last layer volume
-        V_m = layerVolume(Re,U_last, L_last)
+        V_m = _layer_volume(Re,U_last, L_last)
         weight_sum += V_m
 
         # get a priori density for last layer
@@ -503,7 +497,7 @@ class CrustModel:
             print(f'Average litosphere density computed from model used : {rho_litho} kg/m3')
 
         # compute density of last layer based on Pratt isostasy
-        V_litho = layerVolume(Re,0,-1*D_p)
+        V_litho = _layer_volume(Re,0,-1*D_p)
         rho_val = (rho_m0 * (V_litho**2) * (sigma_litho**2)  +  V_m * (sigma_m**2) * (V_litho * rho_litho - layers_mass))/(V_m**2 * (sigma_m**2) + (V_litho**2) * (sigma_litho)**2)
         if replace:
             self.layers[self.n_layers-1].dens = rho_val / self.dens_scale
@@ -563,7 +557,7 @@ def layer_SH_analysis(nmax : int,Re : float,rhoE : float,max_bin : int,fupper : 
         m_layer = fdens * (fupper**Hi - flower**Hi)
         # convert data: h_eq is from latitude -180 to 180, not 0 to 360
         half = nlon // 2
-        if check_scalar(m_layer):
+        if _check_scalar(m_layer):
             h_coeffs : ph.shc.Shc = ph.shc.Shc.from_zeros(nmax, mu=np.float64(1.0), r=np.float64(1.0))
             h_coeffs.set_coeffs(0, 0, c= m_layer/(Re**Hi))#(m_layer**Hi)
         else:
@@ -598,21 +592,8 @@ def layer_SH_analysis(nmax : int,Re : float,rhoE : float,max_bin : int,fupper : 
 
     return C_nmT, S_nmT, n, m
 
-def layerVolume(Re,U, L):
-    """Compute the difference of cubed radii for a spherical layer.
-
-    The value is three times the layer volume per unit solid angle. Use it
-    as a volume weight when the same factor applies to all layers.
-
-    :param Re: Reference sphere radius in metres.
-    :type Re: float
-    :param U: Upper boundary height relative to the reference sphere, in metres.
-    :type U: float or numpy.ndarray
-    :param L: Lower boundary height relative to the reference sphere, in metres.
-    :type L: float or numpy.ndarray
-    :return: Difference of cubed radii in m³ with NumPy broadcasting for arrays.
-    :rtype: float or numpy.ndarray
-    """
+def _layer_volume(Re,U, L):
+    """Return three times the layer volume per unit solid angle."""
     r_U = Re + U
     r_L = Re + L
     return r_U**3 - r_L**3
