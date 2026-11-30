@@ -1,3 +1,5 @@
+"""Layered Earth models, isostatic compensation, and spherical harmonic analysis."""
+
 import numpy as np
 import pyharm as ph
 from typing import SupportsFloat
@@ -6,15 +8,52 @@ import copy
 from dataclasses import dataclass
 
 def check_scalar(x):
+    """Test whether a value is a scalar with float conversion support.
+
+    :param x: Value to test.
+    :type x: object
+    :return: Whether :func:`numpy.isscalar` recognizes the value as a scalar
+        and it implements :class:`typing.SupportsFloat`.
+    :rtype: bool
+    """
     return isinstance(x,SupportsFloat) and np.isscalar(x)
 
 @dataclass
 class CrustLayer:
+    """Store the upper boundary and density of a layer.
+
+    :param bound: Boundary height relative to the model's reference sphere.
+        Supply a text matrix filename, a two-dimensional array, or a scalar
+        height. Heights below the reference sphere are negative.
+    :param dens: Layer density as a text matrix filename, a two-dimensional
+        array, or a scalar. Use ``None`` for the final entry that stores only
+        the model's lower boundary.
+    """
+
     bound: str|np.ndarray|float
     dens: str|np.ndarray|float|None
 
 @dataclass
 class CrustModel:
+    """Represent a stack of layers on a common latitude-longitude grid.
+
+    Each layer stores its upper boundary and density. The next entry supplies
+    its lower boundary. For spherical harmonic analysis, use global
+    equally spaced angular cells with latitude rows ordered north to south
+    and longitude columns ordered west to east from −180° to 180°.
+
+    :param n_layers: Number of layers, excluding the final boundary entry.
+    :param layers: Entries ordered from top to bottom, followed by one entry
+        containing the lowest boundary and a density of ``None``.
+    :param Re: Reference sphere radius in metres.
+    :param nmax: Maximum spherical harmonic degree. May be ``None`` for
+        operations that do not perform harmonic analysis.
+    :param GM: Geocentric gravitational constant in m³/s². May be ``None``
+        for operations that do not perform harmonic analysis.
+    :param height_scale: Multiplier from stored boundary units to metres.
+    :param dens_scale: Multiplier from stored density units to kg/m³.
+    """
+
     n_layers: int
     layers: list[CrustLayer]
     Re: float
@@ -26,6 +65,25 @@ class CrustModel:
 
     @classmethod
     def from_files(cls,input_folder : str,n_layers : int, Re : float, nmax : int|None, GM : float|None, height_scale : float = 1.0, dens_scale : float = 1.0,lowest_bound : float|None = None):
+        """Create a model backed by CRUST-style text matrices.
+
+        For each layer number i starting at 1, use files named ``map-bd{i}``
+        for the upper boundary and ``map-ro{i}`` for the density. The matrices
+        are read when a layer is imported or exported.
+
+        :param input_folder: Directory containing the boundary and density files.
+        :param n_layers: Number of layers to load.
+        :param Re: Reference sphere radius in metres.
+        :param nmax: Maximum degree to use in harmonic analysis, or ``None``.
+        :param GM: Geocentric gravitational constant in m³/s², or ``None``.
+        :param height_scale: Multiplier from stored boundary units to metres.
+        :param dens_scale: Multiplier from stored density units to kg/m³.
+        :param lowest_bound: Constant lowest boundary in the stored height
+            units. If ``None``, use the boundary file numbered ``n_layers + 1``.
+        :return: Model containing the layer file paths and lowest boundary.
+        :rtype: CrustModel
+        :raises FileNotFoundError: If a required matrix file is missing.
+        """
         layers : list[CrustLayer] = []
         for i in range(1,n_layers+1):
             bound = os.path.join(input_folder,f'map-bd{i}')
@@ -47,18 +105,23 @@ class CrustModel:
 
 
     def to_files(self, output_folder: str | os.PathLike, fmt: str = '%.3f') -> None:
-        """Write boundary and density matrices in the format used by from_files.
+        """Write boundary and density matrices for :meth:`from_files`.
 
-        Creates output_folder if needed and overwrites matching filenames.
-        Boundaries are saved as map-bd1 through map-bd{n_layers+1}, and
-        densities as map-ro1 through map-ro{n_layers}, using numpy.savetxt.
-        File-backed values are loaded and scalar values are expanded to the
-        common 2D grid shape. At least one boundary or density must supply
-        that shape; all non-scalar values must have the same shape.
+        Export all boundaries as ``map-bd1`` through ``map-bd{n_layers+1}``
+        and densities as ``map-ro1`` through ``map-ro{n_layers}``. File-backed
+        values are loaded, and scalars are expanded to the common grid shape.
+        At least one matrix must supply that shape.
 
-        Values retain their stored units (height_scale and dens_scale are
-        not applied). To reload, pass the same scales, Re, nmax and GM to
-        from_files; lowest_bound can be omitted because it is also saved.
+        Values retain their stored units. To reload, pass the same scales,
+        radius, maximum degree, and gravitational constant to :meth:`from_files`.
+        The final boundary is written as a matrix, so ``lowest_bound`` can
+        be omitted on reload.
+
+        :param output_folder: Destination directory. It is created if needed,
+            and files with matching names are overwritten.
+        :param fmt: Numeric format passed to :func:`numpy.savetxt`.
+        :raises ValueError: If the layer count is inconsistent, a matrix has
+            an invalid shape, or the matrices cannot share a common grid.
         """
         if self.n_layers < 1 or len(self.layers) != self.n_layers + 1:
             raise ValueError('Expected n_layers layers and one final boundary')
@@ -110,6 +173,19 @@ class CrustModel:
 
     @classmethod
     def from_arrays(cls,boundaries : list[np.ndarray|float],densities : list[np.ndarray|float], Re : float, nmax : int|None, GM : float|None, height_scale : float = 1.0, dens_scale : float = 1.0):
+        """Create a model from boundary and density arrays or constants.
+
+        :param boundaries: Heights from the top of the first layer through the
+            base of the last layer. Supply one more boundary than density.
+        :param densities: One density per layer, in top-to-bottom order.
+        :param Re: Reference sphere radius in metres.
+        :param nmax: Maximum degree to use in harmonic analysis, or ``None``.
+        :param GM: Geocentric gravitational constant in m³/s², or ``None``.
+        :param height_scale: Multiplier from stored boundary units to metres.
+        :param dens_scale: Multiplier from stored density units to kg/m³.
+        :return: Model built from the supplied boundaries and densities.
+        :rtype: CrustModel
+        """
         layers : list[CrustLayer] = []
         n_layers = len(boundaries) - 1
         for i in range(1,n_layers+1):
@@ -123,6 +199,19 @@ class CrustModel:
 
     
     def import_layer(self ,n_layer : int):
+        """Load and scale the boundaries and density of one layer.
+
+        At least one boundary supplies the grid shape. A scalar boundary
+        uses the shape of the other boundary, and a scalar density fills
+        that grid.
+
+        :param n_layer: One-based layer index between 1 and ``n_layers``.
+        :type n_layer: int
+        :return: Tuple ``(upper, lower, density)`` of arrays with a common
+            shape. Boundary heights are in metres and density is in kg/m³.
+        :rtype: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray]
+        :raises ValueError: If the input types or array shapes are incompatible.
+        """
         assert n_layer>=1, 'n_layer is indexed from 1, so cannot be 0'
         # filenames
         fupper = self.layers[n_layer-1].bound
@@ -172,6 +261,23 @@ class CrustModel:
         return U,L,dens
 
     def model_SH_analysis(self,max_bin):
+        """Compute spherical harmonic coefficients for the full layer stack.
+
+        Analyze each layer with :func:`layer_SH_analysis`, rescale its
+        coefficients to the model's reference radius, and sum over layers.
+        The model's radius and gravitational constant determine the mean
+        Earth density used for normalization.
+
+        :param max_bin: Maximum degree of the binomial series expansion,
+            from 1 to 8. Recommended value is at least 3.
+        :type max_bin: int
+        :return: Tuple ``(C, S, n, m)`` of one-dimensional arrays containing
+            cosine coefficients, sine coefficients, degrees, and orders.
+            Entries are grouped by order and sorted by degree within an order.
+        :rtype: tuple[numpy.ndarray, numpy.ndarray, numpy.ndarray, numpy.ndarray]
+        :raises AssertionError: If the model has no maximum harmonic degree
+            or gravitational constant.
+        """
         assert self.nmax is not None, "nmax cannot be None"
         assert self.GM is not None, "GM cannot be None"
         sh_length = int((self.nmax+1)*( self.nmax+2)/2)
@@ -199,6 +305,19 @@ class CrustModel:
         return C_nmT,S_nmT , n , m
 
     def merge_crust_layers(self,crustLayersMinMax : list[int]):
+        """Merge a contiguous range of layers using volume-weighted density.
+
+        The merged layer spans the top of the first selected layer to the
+        base of the last. Its density preserves the combined mass in each
+        grid column.
+
+        :param crustLayersMinMax: Inclusive pair ``[first, last]`` of one-based
+            layer indices.
+        :return: A copy of the model with the selected layers merged.
+        :rtype: CrustModel
+        :raises ValueError: If the range is invalid or its total volume is zero
+            in any grid cell.
+        """
         if len(crustLayersMinMax) != 2:
             raise ValueError("crustLayersMinMax must contain [min, max]")
         first_layer, last_layer = crustLayersMinMax
@@ -226,6 +345,18 @@ class CrustModel:
         return Model_merged
 
     def compute_equivalent_topography(self,rho_cr):
+        """Express the layer masses as equivalent topography at one density.
+
+        Convert each layer to a thickness at the target density using its
+        original lower boundary and spherical shell geometry. Sum the
+        equivalent thicknesses above the model's lowest boundary.
+
+        :param rho_cr: Target density in kg/m³.
+        :type rho_cr: float
+        :return: Equivalent topography heights in metres relative to the
+            model's reference sphere.
+        :rtype: numpy.ndarray
+        """
         _,lower_bound,_ = self.import_layer(self.n_layers)
         deltaH_list = []
         for i in range(1,self.n_layers+1):
@@ -240,6 +371,26 @@ class CrustModel:
 
 
     def compute_Pratt_compensation(self, rho_litho=None,replace=True):
+        """Solve for the deepest layer's density using Pratt compensation.
+
+        Choose the density in each cell so that the column mass matches that
+        of a reference column extending from the reference sphere to the
+        compensation depth. The last layer must have a uniform lower
+        boundary and a uniform initial density, each within a range of
+        0.001 in its scaled units.
+
+        :param rho_litho: Reference lithosphere density in kg/m³. If ``None``,
+            use the mean of the input columns' volume-weighted densities.
+        :type rho_litho: float or None
+        :param replace: If ``True``, store the computed density in the model's
+            last layer using its stored density units.
+        :type replace: bool
+        :return: Density grid in kg/m³ if ``replace`` is ``False``. Otherwise
+            the method updates the model in place and returns ``None``.
+        :rtype: numpy.ndarray or None
+        :raises ValueError: If the last layer's lower boundary or initial
+            density varies by 0.001 or more in its scaled units.
+        """
         Re = self.Re
         # import last layer, needed separately
         U_last, L_last, dens_last = self.import_layer(self.n_layers)
@@ -288,6 +439,30 @@ class CrustModel:
 
 
     def compute_Pratt_compensation_weighted(self, rho_m0: float, sigma_m : float, sigma_litho : float, rho_litho=None, replace = True):
+        """Estimate deepest-layer density with a prior and a Pratt constraint.
+
+        In each column, balance the deviation from ``rho_m0`` against the
+        misfit to the reference column mass expressed as a density. Weight
+        each squared residual by the inverse of its variance. The same
+        deepest-layer uniformity requirements apply as in
+        :meth:`compute_Pratt_compensation`.
+
+        :param rho_m0: Prior density of the deepest layer in kg/m³.
+        :param sigma_m: Standard deviation of the prior layer density in kg/m³.
+        :param sigma_litho: Standard deviation of the reference lithosphere
+            density in kg/m³.
+        :param rho_litho: Reference lithosphere density in kg/m³. If ``None``,
+            use the mean of the input columns' volume-weighted densities.
+        :type rho_litho: float or None
+        :param replace: If ``True``, store the estimate in the model's last
+            layer using its stored density units.
+        :type replace: bool
+        :return: Estimated density grid in kg/m³ if ``replace`` is ``False``.
+            Otherwise the method updates the model in place and returns ``None``.
+        :rtype: numpy.ndarray or None
+        :raises ValueError: If the last layer's lower boundary or initial
+            density varies by 0.001 or more in its scaled units.
+        """
         Re = self.Re
         # import last layer, needed separately
         U_last, L_last, dens_last = self.import_layer(self.n_layers)
@@ -337,6 +512,26 @@ class CrustModel:
 
 
 def layer_SH_analysis(nmax : int,Re : float,rhoE : float,max_bin : int,fupper : np.ndarray,flower : np.ndarray,fdens : np.ndarray) -> tuple[np.ndarray,np.ndarray,np.ndarray,np.ndarray]:
+    """Compute gravitational potential coefficients for one gridded layer.
+
+    Supply matching two-dimensional global cell grids. Rows are ordered
+    north to south, and columns start at the −180° longitude edge and
+    proceed eastward. The analysis uses a finite expansion in the upper
+    and lower boundary heights.
+
+    :param nmax: Maximum spherical harmonic degree and order.
+    :param Re: Reference sphere radius in metres.
+    :param rhoE: Mean Earth density in the same units as ``fdens``.
+    :param max_bin: Maximum degree of the binomial series expansion,
+        from 1 to 8. Recommended value is at least 3.
+    :param fupper: Upper boundary heights relative to ``Re``, in metres.
+    :param flower: Lower boundary heights relative to ``Re``, in metres.
+    :param fdens: Layer density for each cell.
+    :return: Tuple ``(C, S, n, m)`` of one-dimensional arrays of cosine
+        coefficients, sine coefficients, degrees, and orders. Entries are
+        grouped by order and sorted by degree within an order.
+    :raises ValueError: If the requested expansion requires a power above 8.
+    """
     shape = fupper.shape
     nlon = shape[1]
     nlat = shape[0]
@@ -403,8 +598,21 @@ def layer_SH_analysis(nmax : int,Re : float,rhoE : float,max_bin : int,fupper : 
 
     return C_nmT, S_nmT, n, m
 
-# volume of layer at unit area
 def layerVolume(Re,U, L):
+    """Compute the difference of cubed radii for a spherical layer.
+
+    The value is three times the layer volume per unit solid angle. Use it
+    as a volume weight when the same factor applies to all layers.
+
+    :param Re: Reference sphere radius in metres.
+    :type Re: float
+    :param U: Upper boundary height relative to the reference sphere, in metres.
+    :type U: float or numpy.ndarray
+    :param L: Lower boundary height relative to the reference sphere, in metres.
+    :type L: float or numpy.ndarray
+    :return: Difference of cubed radii in m³ with NumPy broadcasting for arrays.
+    :rtype: float or numpy.ndarray
+    """
     r_U = Re + U
     r_L = Re + L
     return r_U**3 - r_L**3
@@ -412,6 +620,27 @@ def layerVolume(Re,U, L):
 
 
 def Airy_iso_surf(h_eq,Re,D,rho_cr,rho_m):
+    """Compute the crust–mantle interface under Airy isostasy.
+
+    Balance the mass of equivalent topography against a crustal root using
+    spherical shell volumes. Zero topographic height places the interface
+    at the reference depth.
+
+    :param h_eq: Equivalent topography height relative to the reference sphere,
+        in metres.
+    :type h_eq: float or numpy.ndarray
+    :param Re: Reference sphere radius in metres.
+    :type Re: float
+    :param D: Positive reference depth of the interface in metres.
+    :type D: float
+    :param rho_cr: Crust density in kg/m³.
+    :type rho_cr: float
+    :param rho_m: Mantle density in kg/m³, greater than the crust density.
+    :type rho_m: float
+    :return: Interface height relative to ``Re`` in metres. Negative values
+        are below the reference sphere.
+    :rtype: float or numpy.ndarray
+    """
     if isinstance(h_eq,np.ndarray):
         h_eq = h_eq.astype(np.float64)
     else:
