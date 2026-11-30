@@ -115,7 +115,7 @@ class CrustModel:
         for i in range(1,n_layers+1):
             layers.append(CrustLayer(bound=boundaries[i-1],dens=densities[i-1]))
 
-        bound = boundaries[n_layers+1]
+        bound = boundaries[n_layers]
         dens = None
         layers.append(CrustLayer(bound=bound,dens=dens)) 
 

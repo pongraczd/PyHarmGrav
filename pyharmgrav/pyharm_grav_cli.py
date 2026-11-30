@@ -10,20 +10,19 @@ from os.path import splitext
 
 GRID_SYNTHESIS_PARAMETERS = ('quantity', 'min_lat', 'max_lat', 'min_lon', 'max_lon', 'resolution','shcs_data', 'resolution_unit',
                             'nmin', 'nmax', 'ellipsoid','ref_surface_type', 'height', 'GM', 'R', 'DTM_shcs_data', 'DTM_raster',
-                            'tide_system_conversion', 'normal_field_removed', 'compute_error')
+                            'tide_system_conversion', 'normal_field_removed', 'error')
 
-GRID_CLI_PARAMETERS = GRID_SYNTHESIS_PARAMETERS + ('output_file',)
+GRID_CLI_PARAMETERS = GRID_SYNTHESIS_PARAMETERS + ('output_file', 'compute_error')
 
 GRID_REQUIRED_PARAMETERS = ('quantity', 'min_lat', 'max_lat', 'min_lon', 'max_lon', 'resolution',
-                            'shcs_data', 'output_file', 'normal_field_removed', 'compute_error')
+                            'shcs_data', 'output_file')
 
 POINT_SYNTHESIS_PARAMETERS = ('shcs_data', 'points_type', 'quantity', 'nmin', 'nmax', 'ellipsoid','GM', 'R', 'DTM_shcs_data',
-                               'DTM_raster', 'tide_system_conversion', 'normal_field_removed', 'compute_error')
+                               'DTM_raster', 'tide_system_conversion', 'normal_field_removed', 'error')
 
-POINT_CLI_PARAMETERS = ('input_file', 'points_type', 'shcs_data', 'quantity', 'nmin', 'nmax','ellipsoid', 'GM', 'R', 'DTM_shcs_data',
-      'DTM_raster', 'point_numbers','tide_system_conversion', 'output_file', 'normal_field_removed', 'compute_error')
+POINT_CLI_PARAMETERS = POINT_SYNTHESIS_PARAMETERS + ('input_file', 'point_numbers', 'output_file', 'compute_error')
 
-POINT_REQUIRED_PARAMETERS = ('input_file', 'points_type', 'shcs_data', 'quantity', 'output_file', 'normal_field_removed', 'compute_error' )
+POINT_REQUIRED_PARAMETERS = ('input_file', 'points_type', 'shcs_data', 'quantity', 'output_file')
 
 
 def load_config(config_file):
@@ -53,6 +52,18 @@ def _validate_params(params, allowed, required):
     missing = [name for name in required if params.get(name) is None]
     if missing:
         raise ValueError(f"Missing required parameters: {', '.join(missing)}")
+
+
+def _get_synthesis_params(params, names):
+    synthesis_params = {name: params[name] for name in names if name in params}
+    synthesis_params.setdefault('normal_field_removed', False)
+    error = synthesis_params.get('error')
+    if error is None and params.get('compute_error'):
+        error = 'variance_only'
+    if error not in (None, 'variance_only'):
+        raise ValueError("CLI error mode must be None or 'variance_only'")
+    synthesis_params['error'] = error
+    return synthesis_params
 
 
 def _normalize_grid_result(result, coords):
@@ -119,10 +130,6 @@ def _write_grid_output(outfile, result, coords, quantity):
 
 
 def calc_grid(params):
-    if params['compute_error']:
-        print('Point synthesis with error estimate')
-    else:
-        print('Point synthesis')
     _validate_params(
         params, GRID_CLI_PARAMETERS, GRID_REQUIRED_PARAMETERS
     )
@@ -133,11 +140,11 @@ def calc_grid(params):
             "Grid synthesis does not support the three-component 'g' vector"
         )
 
-    synthesis_params = {
-        name: params[name]
-        for name in GRID_SYNTHESIS_PARAMETERS
-        if name in params
-    }
+    synthesis_params = _get_synthesis_params(params, GRID_SYNTHESIS_PARAMETERS)
+    if synthesis_params['error'] is not None:
+        print('Grid synthesis with error estimate')
+    else:
+        print('Grid synthesis')
     result, result_error, coords = grid_sh_synthesis(**synthesis_params)
 
     result = _normalize_grid_result(result, coords)
@@ -162,13 +169,14 @@ def _normalize_point_result(result, n_points, quantity):
 
 
 def calc_point(params):
-    if params['compute_error']:
-        print('Point synthesis with error estimate')
-    else:
-        print('Point synthesis')
     _validate_params(
         params, POINT_CLI_PARAMETERS, POINT_REQUIRED_PARAMETERS
     )
+    base_params = _get_synthesis_params(params, POINT_SYNTHESIS_PARAMETERS)
+    if base_params['error'] is not None:
+        print('Point synthesis with error estimate')
+    else:
+        print('Point synthesis')
     input_file = params['input_file']
     output_file = params['output_file']
     point_numbers = params.get('point_numbers', True)
@@ -196,11 +204,6 @@ def calc_point(params):
     if len(set(quantities)) != len(quantities):
         raise ValueError('Duplicate quantities are not allowed')
 
-    base_params = {
-        name: params[name]
-        for name in POINT_SYNTHESIS_PARAMETERS
-        if name in params and name != 'quantity'
-    }
     result_columns = []
     result_columns_err = []
     for quantity in quantities:
@@ -271,6 +274,7 @@ def build_parser():
     parser_grid.add_argument('--tide_system_conversion',type=str,nargs=2)
     parser_grid.add_argument('--output_file',type=str)
     parser_grid.add_argument('--normal_field_removed', action='store_true')
+    parser_grid.add_argument('--error', choices=['variance_only'], help='Propagate coefficient variances from a .gfc file')
     parser_grid.add_argument('--compute_error', action='store_true')
 
 
@@ -302,6 +306,7 @@ def build_parser():
     parser_point.add_argument('--tide_system_conversion',type=str,nargs=2)
     parser_point.add_argument('--output_file',type=str)
     parser_point.add_argument('--normal_field_removed', action='store_true')
+    parser_point.add_argument('--error', choices=['variance_only'], help='Propagate coefficient variances from a .gfc file')
     parser_point.add_argument('--compute_error', action='store_true')
 
     parser_point.set_defaults(
