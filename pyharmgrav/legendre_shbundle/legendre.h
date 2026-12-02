@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * From SHBundle, Institute of Geodesy, University of Stuttgart.
+ * See legendre_shbundle.md for attribution and COPYING for license terms.
+ */
+
 #pragma once
 
 #include <stdio.h> // <-- wahrscheinlich nur unter Linux notwendig

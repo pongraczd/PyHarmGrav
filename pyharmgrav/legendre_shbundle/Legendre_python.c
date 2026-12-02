@@ -1,3 +1,9 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * Adapted from SHBundle's Legendre_mex.c for CPython and NumPy (2026-09-17).
+ * See legendre_shbundle.md for attribution and COPYING for license terms.
+ */
+
 #define PY_SSIZE_T_CLEAN
 #define NPY_NO_DEPRECATED_API NPY_1_7_API_VERSION
 

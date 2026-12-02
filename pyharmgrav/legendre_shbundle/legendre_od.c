@@ -1,3 +1,10 @@
+/*
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ * From SHBundle, Institute of Geodesy, University of Stuttgart.
+ * PyHarmGrav change (2026-09-17): correct the first-derivative assignment.
+ * See legendre_shbundle.md for attribution and COPYING for license terms.
+ */
+
 #include <stdio.h>
 #include <stdlib.h>
 

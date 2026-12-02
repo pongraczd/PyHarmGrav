@@ -6,7 +6,14 @@ build-backend = "setuptools.build_meta"
 include = ["pyharmgrav"]
 
 [tool.setuptools.package-data]
-pyharmgrav = ["PREM-LLNs.dat", "pyharmgrav.png"]
+pyharmgrav = [
+    "PREM-LLNs.dat",
+    "pyharmgrav.png",
+    "legendre_shbundle/COPYING",
+    "legendre_shbundle/legendre_shbundle.md",
+    "legendre_shbundle/*.c",
+    "legendre_shbundle/*.h",
+]
 
 [project]
 name = "pyharmgrav"

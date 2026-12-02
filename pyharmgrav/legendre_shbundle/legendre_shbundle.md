@@ -1,7 +1,14 @@
 # SHBundle Legendre Python interface
 
-This native Python module wraps the same C calculation routines used by
-`Legendre_mex.c` and returns NumPy arrays.
+This module exposes SHBundle's C routines (version 4, 04.2021) for associated Legendre functions through a CPython and NumPy interface adapted from `Legendre_mex.c`.
+SHBundle was developed by N. Sneeuw, M. Weigelt, B. Devaraju, M. Roth, M. Antoni et. al. and its latest version is provided via download from the Institute of Geodesy (GIS), University of Stuttgart:
+[https://www.gis.uni-stuttgart.de/en/research/downloads/shbundle/](https://www.gis.uni-stuttgart.de/en/research/downloads/shbundle/)
+PyHarmGrav incorporated these routines and adds `Legendre_python.c` as the NumPy interface.
+
+## License
+
+This package is free software; you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation; either version 3 of the License, or (at your option) any later version.
+This package is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
 
 ## Interface
 

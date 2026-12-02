@@ -422,9 +422,8 @@ class CrustModel:
 
         # compute average density of the litosphere from the model
         if rho_litho is None:
-            print((layers_mass_sum / weight_sum).std())
             rho_litho = (layers_mass_sum / weight_sum).mean()
-            print(f'Average litosphere density computed from model used : {rho_litho} kg/m3')
+            print(f'Average litosphere density computed from model used : {rho_litho:.3f} kg/m3')
 
         # compute density of last layer based on Pratt isostasy
         rho_val = (_layer_volume(Re,0,-1*D_p)*rho_litho - layers_mass)/(V_last)
@@ -492,9 +491,8 @@ class CrustModel:
 
         # compute average density of the litosphere from the model
         if rho_litho is None:
-            print((layers_mass_sum / weight_sum).std())
             rho_litho = (layers_mass_sum / weight_sum).mean()
-            print(f'Average litosphere density computed from model used : {rho_litho} kg/m3')
+            print(f'Average litosphere density computed from model used : {rho_litho:.3f} kg/m3')
 
         # compute density of last layer based on Pratt isostasy
         V_litho = _layer_volume(Re,0,-1*D_p)
