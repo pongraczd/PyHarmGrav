@@ -35,14 +35,8 @@ normal gravity field. It also includes coordinate transformations,
 tide-system conversion, topographic-data handling, and spherical harmonic
 analysis utilities for modelling Earth's crust.
 
-Citing upstream software
+References
 ------------------------
-
-For work that uses PyHarmGrav's main analysis or synthesis backend, cite
-CHarm's `preferred reference
-<https://www.charmlib.org/build/html/citing.html>`_ [Bucha2026]_.
-For work that uses the SHBundle-based backend, acknowledge SHBundle and its
-developers [Roth2015]_.
 
 .. [Bucha2026] Bucha, B. (2026). CHarm: C/Python library for spherical
    harmonic transforms in planetary geodesy. *Earth Science Informatics*,
